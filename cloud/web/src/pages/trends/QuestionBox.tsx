@@ -1,6 +1,7 @@
 // Vraagbox: vragen in gewone taal over het gebruik van de hulpknop. Het model gebruikt alleen vaste
 // telfuncties van de eigen organisatie; de app toont welke cijfers zijn gebruikt.
 import { useState, type FormEvent } from "react";
+import { budgetTexts, isBudgetOp, useAiBudget } from "../../api/budget";
 import type { Schemas } from "../../api/client";
 import { unwrap, useAction, useLoad } from "../../api/useApi";
 import { useAuth } from "../../auth/AuthContext";
@@ -23,6 +24,10 @@ export function QuestionBox({ clientId, clientName }: { clientId: string | null;
   const history = useLoad(() => api.GET("/v1/trends/questions", { params: { query: { limit: 20 } } }), [api]);
   const action = useAction();
   const [question, setQuestion] = useState("");
+  // Budget op: vooraf bekend uit de budgetstatus, of gemeld door de API (402) bij het stellen van een vraag.
+  const budget = useAiBudget();
+  const [budgetOp, setBudgetOp] = useState(false);
+  const blocked = budgetOp || Boolean(budget.data?.blocked.includes("vraagbox"));
 
   const items = (history.data?.items ?? []).filter((q) => (clientId ? q.client_id === clientId : !q.client_id));
 
@@ -30,7 +35,15 @@ export function QuestionBox({ clientId, clientName }: { clientId: string | null;
     event.preventDefault();
     const text = question.trim();
     if (!text) return;
-    const answer = await action.run(() => unwrap(api.POST("/v1/trends/questions", { body: { question: text, ...(clientId ? { client_id: clientId } : {}) } })));
+    const answer = await action.run(async () => {
+      try {
+        return await unwrap(api.POST("/v1/trends/questions", { body: { question: text, ...(clientId ? { client_id: clientId } : {}) } }));
+      } catch (err) {
+        if (!isBudgetOp(err)) throw err;
+        setBudgetOp(true);
+        return undefined;
+      }
+    });
     if (answer) {
       setQuestion("");
       history.setData((current) => ({ items: [answer, ...(current?.items ?? [])] }));
@@ -43,6 +56,11 @@ export function QuestionBox({ clientId, clientName }: { clientId: string | null;
         Antwoorden zijn <strong>signalen</strong> uit gebruikscijfers, <strong>geen diagnoses</strong>. Bespreek opvallende signalen
         met het team en de cliënt of familie. De AI ziet alleen tellingen, nooit gesprekken.
       </p>
+      {blocked && (
+        <div className="warning" role="alert" aria-label="Vraagbox staat stil">
+          <p>{budgetTexts.vraagbox}</p>
+        </div>
+      )}
       <form onSubmit={ask} className="question-form">
         <Field label="Je vraag" error={action.fields.question}>
           {(p) => <textarea {...p} rows={2} value={question} onChange={(e) => setQuestion(e.target.value)} maxLength={1000} />}
@@ -55,7 +73,7 @@ export function QuestionBox({ clientId, clientName }: { clientId: string | null;
           ))}
         </div>
         <div className="actions">
-          <button type="submit" disabled={action.busy || !question.trim()}>
+          <button type="submit" disabled={action.busy || blocked || !question.trim()}>
             {action.busy ? "Even rekenen…" : "Vraag stellen"}
           </button>
         </div>

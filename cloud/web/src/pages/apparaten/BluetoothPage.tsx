@@ -127,6 +127,11 @@ function Connected() {
         </p>
       )}
       {ble.bridge && <BridgePanel />}
+      {info.gekoppeld && !canEdit && (
+        <p className="notice">
+          Instellingen, het logboek, de status en opdrachten doorgeven via Bluetooth kan alleen een begeleider of beheerder.
+        </p>
+      )}
     </>
   );
 }
@@ -233,11 +238,12 @@ function SetupPanel({ onDone }: { onDone: (message: string) => void }) {
   );
 }
 
-const AUTO_SYNC_MS = 60_000;
+/** Interval voor het automatisch doorgeven van het logboek, als dat aan staat. */
+export const PERIODIC_LOG_SYNC_MS = 60_000;
 
+/** Alleen voor begeleiders en beheerders: de brug bestaat niet voor andere rollen. */
 function BridgePanel() {
   const ble = useBluetooth();
-  const { canEdit } = usePermissions();
   const bridge = ble.bridge!;
   const [log, setLog] = useState<BridgeLogEntry[]>(() => [...bridge.log]);
   const [forward, setForward] = useState(bridge.forwardStatus);
@@ -247,26 +253,33 @@ function BridgePanel() {
   const { api } = useAuth();
   const device = useLoad(() => api.GET("/v1/devices/{deviceId}", { params: { path: { deviceId: bridge.deviceId } } }), [api, bridge.deviceId]);
 
-  const [auto, setAuto] = useState(true);
+  // Logboek elke minuut doorgeven staat standaard uit: Bluetooth deelt op de Pi de antenne met wifi en
+  // de speaker, dus alleen verkeer als de begeleider erom vraagt.
+  const [periodic, setPeriodic] = useState(false);
 
   useEffect(() => bridge.onLog(setLog), [bridge]);
 
-  // Automatisch doorgeven: bij verbinden eerst instellingen en logboek, daarna elke minuut het logboek.
+  // Bij verbinden één keer: eerst instellingen naar de slingbag, dan het logboek naar de cloud.
   // De brug voert bluetoothacties na elkaar uit, dus dit botst niet met de knoppen.
   useEffect(() => {
-    if (!auto || !canEdit) return;
     let stopped = false;
     void (async () => {
       await syncSettings(true);
       if (!stopped) await events.run(() => bridge.syncEvents());
     })();
-    const timer = setInterval(() => void events.run(() => bridge.syncEvents()), AUTO_SYNC_MS);
     return () => {
       stopped = true;
-      clearInterval(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [auto, canEdit, bridge]);
+  }, [bridge]);
+
+  // Daarna alleen elke minuut het logboek als de begeleider dat aanzet.
+  useEffect(() => {
+    if (!periodic) return;
+    const timer = setInterval(() => void events.run(() => bridge.syncEvents()), PERIODIC_LOG_SYNC_MS);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [periodic, bridge]);
 
   /** `automatisch`: geen foutmelding als er nog geen pakket is; dat is dan gewoon de toestand. */
   async function syncSettings(automatisch = false) {
@@ -289,10 +302,12 @@ function BridgePanel() {
       <Section title="Brug tussen cloud en slingbag">
         <p className="muted">
           Heeft de slingbag geen wifi, dan geeft deze telefoon de berichten door. Je telefoon moet daarvoor zelf internet hebben.
+          Bij verbinden gaan de instellingen één keer naar de slingbag en het logboek naar de cloud. Meldingen van de slingbag
+          gaan ongewijzigd door, met de handtekening van de slingbag.
         </p>
         <div className="bridge-actions">
           <div>
-            <button type="button" onClick={() => void syncSettings()} disabled={settings.busy || !canEdit}>
+            <button type="button" onClick={() => void syncSettings()} disabled={settings.busy}>
               {settings.busy ? "Instellingen doorgeven…" : "Instellingen doorgeven"}
             </button>
             <ActionFeedback action={settings} />
@@ -311,12 +326,10 @@ function BridgePanel() {
             </button>
             <ActionFeedback action={events} />
           </div>
-          {canEdit && (
-            <label className="checkbox">
-              <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
-              Automatisch doorgeven (bij verbinden en daarna elke minuut het logboek)
-            </label>
-          )}
+          <label className="checkbox">
+            <input type="checkbox" checked={periodic} onChange={(e) => setPeriodic(e.target.checked)} />
+            Logboek elke minuut doorgeven zolang de verbinding open is
+          </label>
           <label className="checkbox">
             <input
               type="checkbox"
@@ -345,15 +358,13 @@ function BridgePanel() {
           </ul>
         )}
       </Section>
-      {canEdit && (
-        <LiveControl
-          heading="Bediening dichtbij"
-          deviceId={bridge.deviceId}
-          clientId={device.data?.client_id}
-          bluetoothReady
-          send={(request) => bridge.sendCommand(request, true)}
-        />
-      )}
+      <LiveControl
+        heading="Bediening dichtbij"
+        deviceId={bridge.deviceId}
+        clientId={device.data?.client_id}
+        bluetoothReady
+        send={(request) => bridge.sendCommand(request, true)}
+      />
     </>
   );
 }

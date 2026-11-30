@@ -867,6 +867,25 @@ pre.code {
   margin: 0.2rem 0;
 }
 
+/* Transcript van een hulpknopgesprek: cliënt rechts, slingbag links, zoals in de vraagbox. */
+.transcript .card-header h4 {
+  margin: 0;
+}
+
+.transcript p.chat-answer {
+  margin: 0;
+  width: fit-content;
+}
+
+/* Melding voor beheerders als het AI-budget van de maand op is. */
+.budget-banner {
+  margin-bottom: 1rem;
+}
+
+.budget-banner p {
+  margin: 0.25rem 0;
+}
+
 h3 {
   font-size: 1.05rem;
 }

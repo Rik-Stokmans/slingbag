@@ -1,6 +1,7 @@
 // AI-weekoverzichten per cliënt: samenvatting en signalen met de cijfers waarop ze rusten.
 import { useEffect } from "react";
 import type { Schemas } from "../../api/client";
+import { budgetTexts, isBudgetOp } from "../../api/budget";
 import { unwrap, useAction, useLoad } from "../../api/useApi";
 import { useAuth } from "../../auth/AuthContext";
 import { usePermissions } from "../../auth/permissions";
@@ -39,10 +40,14 @@ export function Digests({ clientId, pollMs = 2000 }: { clientId: string; pollMs?
   }, [busy, reload, pollMs]);
 
   async function generate() {
-    const ok = await action.run(
-      () => unwrap(api.POST("/v1/trends/clients/{clientId}/digests", { params: { path: { clientId } }, body: { period_start: lastMonday() } })),
-      "Het weekoverzicht van vorige week wordt gemaakt.",
-    );
+    const ok = await action.run(async () => {
+      try {
+        return await unwrap(api.POST("/v1/trends/clients/{clientId}/digests", { params: { path: { clientId } }, body: { period_start: lastMonday() } }));
+      } catch (err) {
+        // Budget op (402): een duidelijke uitleg in plaats van de technische melding.
+        throw isBudgetOp(err) ? new Error(budgetTexts.weekoverzicht) : err;
+      }
+    }, "Het weekoverzicht van vorige week wordt gemaakt.");
     if (ok) await digests.reload();
   }
 
