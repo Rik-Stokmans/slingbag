@@ -170,6 +170,11 @@
         <label>Na zoveel seconden stilte is de gebruiker klaar met praten
           <input type="number" min="0.6" max="5" step="0.1" data-pad="hulpknop.spreekpauze_s">
         </label>
+        <p class="muted small">Een gebruikersprofiel (tab Instellingen) kan een eigen spreekpauze hebben; deze waarde geldt als het profiel er geen heeft.</p>
+        <label class="switch"><input type="checkbox" data-pad="hulpknop.opvulzinnen.actief"> Korte opvulzin als het antwoord even duurt ("Even nadenken.")</label>
+        <label>Opvulzin na zoveel seconden zonder antwoord
+          <input type="number" min="0.5" max="5" step="0.1" data-pad="hulpknop.opvulzinnen.na_s">
+        </label>
         <label>Gesprek stopt na zoveel seconden zonder antwoord (twee keer)
           <input type="number" min="4" max="60" data-pad="hulpknop.stilte_s">
         </label>
@@ -177,13 +182,21 @@
           <input type="number" min="2" max="60" data-pad="hulpknop.gesprek_max_min">
         </label>
         <label class="switch"><input type="checkbox" data-pad="hulpknop.geheugen_bijwerken"> Na een gesprek herinneringen bijwerken</label>
+        <label class="switch"><input type="checkbox" data-pad="hulpknop.samenvatting_maken"> Na een gesprek een korte samenvatting maken (zonder namen of gesprekstekst)</label>
+        <label>Geheugen en samenvatting pas vanaf zoveel beurten van de gebruiker
+          <input type="number" min="0" max="10" step="1" data-pad="hulpknop.geheugen_min_beurten">
+        </label>
         <label class="switch"><input type="checkbox" data-pad="hulpknop.gesprekken_bewaren"> Gesprekken tonen en bewaren (voor testen)</label>
         <label>Bewaartermijn gesprekken (dagen)
           <input type="number" min="1" max="90" data-pad="hulpknop.bewaartermijn_dagen">
         </label>
         <details>
           <summary class="muted small">Geavanceerd: modellen</summary>
-          <label>Gespreksmodel<input type="text" data-pad="hulpknop.model"></label>
+          <datalist id="modelkeuzes"></datalist>
+          <label>Gespreksmodel<input type="text" list="modelkeuzes" data-pad="hulpknop.model"></label>
+          <label>Model voor geheugen en samenvatting<input type="text" list="modelkeuzes" data-pad="hulpknop.geheugenmodel"></label>
+          <p id="model-notitie" class="muted small hidden"></p>
+          <label class="switch"><input type="checkbox" data-pad="hulpknop.cache_opwarmen"> Systeemprompt alvast klaarzetten tijdens de begroeting (sneller eerste antwoord)</label>
           <label>Nadenken vóór het antwoord
             <select data-pad="hulpknop.denkniveau">
               <option value="minimal">minimaal (snelst)</option><option value="low">laag (aanbevolen)</option>
@@ -195,6 +208,20 @@
           <label class="switch"><input type="checkbox" data-pad="hulpknop.alleen_zdr"> Alleen aanbieders zonder gegevensopslag (aanbevolen)</label>
         </details>
         <p class="muted small">Wat de gebruiker zegt gaat voor verwerking naar OpenRouter en de gekozen aanbieder, die het niet bewaren en er niet mee trainen. Herinneringen, hulpvragen en gesprekken staan alleen op de slingbag; opnames worden nergens bewaard.</p>
+      </div>
+
+      <div class="card">
+        <h2>Gespreksoverzichten</h2>
+        <p class="muted small">Per gesprek een korte samenvatting: onderwerp, afloop, spoed, beurten en hoe vaak iets niet werd verstaan. Zonder namen en zonder wat er letterlijk is gezegd. Staat alleen op de slingbag.</p>
+        <div id="samenvattingen"><p class="muted">Nog geen gespreksoverzichten.</p></div>
+        <button id="samenvattingen-wissen" class="danger small">Alle overzichten wissen</button>
+      </div>
+
+      <div class="card">
+        <h2>Kosten en snelheid</h2>
+        <p class="muted small">Per dag het aantal AI-aanroepen, de kosten volgens OpenRouter en hoe snel het eerste antwoord klonk. Alleen getallen, geen gesprekstekst. Bij de stem geeft OpenRouter geen kosten door.</p>
+        <div id="kosten" class="table-wrap"><p class="muted">Nog geen aanroepen.</p></div>
+        <button id="kosten-wissen" class="danger small">Kostenoverzicht wissen</button>
       </div>
 
       <div id="gesprekken-kaart" class="card">

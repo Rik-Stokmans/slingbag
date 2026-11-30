@@ -41,13 +41,16 @@ Hetzelfde commando werkt de software later bij naar de nieuwste release.
 | `slingbag/openrouter.py` | AI-koppeling: spraak naar tekst, gesprek, tekst naar spraak; alleen aanbieders zonder opslag | hulpknop |
 | `slingbag/microfoon.py` | USB-microfoon en eindedetectie (wanneer is de gebruiker klaar met praten) | hulpknop |
 | `slingbag/stem.py` | Stem van de assistent (zin voor zin) en geluidjes | hulpknop |
-| `slingbag/geheugen.py` | Herinneringen, hulpvragen en optionele gesprekken, alleen op de Pi | hulpknop |
+| `slingbag/opvulzinnen.py` | Korte opvulzinnen terwijl het antwoord onderweg is ("Even nadenken.") | hulpknop |
+| `slingbag/kosten.py` | Kosten en snelheid per AI-aanroep, met dagtotalen voor de app | hulpknop |
+| `slingbag/geheugen.py` | Herinneringen, hulpvragen, gespreksamenvattingen en optionele gesprekken, alleen op de Pi | hulpknop |
 | `slingbag/begeleider.py` | Bereikbaarheid van de begeleider en optionele pushmelding | hulpknop |
 | `web/` | Begeleidersapp (web-app voor de telefoon) | FR-07 |
 | `vendor/` | Piper-engine (Linux arm64) en drie Nederlandse stemmen; niet in de repository, `deploy/download-vendor.sh` haalt ze op en controleert ze met `SHA256SUMS` | FR-01, FR-08 |
 | `install.sh` | Installatie vanaf de nieuwste release | — |
 | `deploy/` | Installatie op de Pi, deployscript voor ontwikkelen, downloadscript voor de stemmen | — |
 | `tests/` | Tests per requirement | — |
+| `evals/` | Evaluatie van de hulpknop: 30 scenario's, regels en een vergelijking van twee modellen (zie `evals/README.md`) | hulpknop |
 
 ## Wat heb je nodig (ISSD)
 
@@ -135,6 +138,21 @@ Na de eerste gebruikerstest (koffiezetten, vier deelnemers) zijn deze functies t
 
 Bij elke uitnodiging legt het logboek ook het profiel, het tempo, het volume en de uitgang (3,5mm of bluetooth) vast. Dat helpt bij het uitzoeken van geluidsproblemen zoals de echo uit de test. Bestaande instellingen worden bij het bijwerken automatisch omgezet: *knopuitleg* en *wachten op antwoord* komen in het profiel *Standaard*.
 
+## Hulpknop sneller en goedkoper (0.5.1)
+
+De hulpknop reageert sneller en kost minder, zonder in te leveren op kwaliteit of geheugen:
+
+| Functie | Waar | Werking |
+|---|---|---|
+| Opvulzinnen | *Hulpknop → AI en privacy* | Duurt het antwoord langer dan 1,2 seconde, dan zegt de assistent in zijn eigen stem iets korts als *Even nadenken.*, *Ik kijk even in je planning.* of, als hij de begeleider waarschuwt, *Ik stuur een bericht naar Anna.* Hooguit één keer per beurt, nooit twee keer achter elkaar dezelfde zin, en daarna eventueel nog de zachte nadenktoon. De zinnen worden vooraf omgezet en bewaard zoals de andere vaste zinnen, horen niet bij het gesprek en komen als `opvulzin` in het logboek. Aan/uit en de wachttijd zijn instelbaar. |
+| Spreekpauze per gebruiker | *Instellingen → Gebruikers* | Hoe lang de microfoon stilte afwacht voordat de beurt klaar is, nu per profiel. Leeg betekent: de waarde van de hulpknop. Bestaande profielen worden automatisch omgezet. |
+| Cache opwarmen | *Geavanceerd* | Terwijl de begroeting klinkt, gaat de systeemprompt één keer zonder antwoord naar het model. Zo staat hij al in de cache en begint de eerste echte beurt sneller. Dit gebeurt op de achtergrond en houdt het gesprek nooit op. |
+| Korte eerste zin | systeemprompt | Het model begint elk antwoord met een korte eerste zin van hooguit acht woorden, zodat de stem eerder kan beginnen. De richtlijnen voor dementie zijn verder ongewijzigd. |
+| Geheugen na korte gesprekken | *AI en privacy* | Bij minder dan twee beurten van de gebruiker (instelbaar) is er geen AI-aanroep voor het geheugen. Het geheugen gebruikt een eigen model (*Model voor geheugen en samenvatting*, standaard Claude Sonnet 5.5). Het gespreksmodel blijft standaard Claude Sonnet 5.5; Claude Haiku 5.5 is te kiezen, met de opmerking dat de kwaliteit nog wordt geëvalueerd. |
+| Kosten en snelheid | *Hulpknop → Kosten en snelheid* | Per AI-aanroep worden model, tokens, kosten volgens OpenRouter en de wachttijd (spraak naar tekst, eerste zin van het antwoord, stem) bewaard in `~/slingbag-data/hulp/kosten.jsonl`. De app toont dagtotalen. Alleen getallen, geen tekst. |
+| Gespreksoverzichten | *Hulpknop → Gespreksoverzichten* | Dezelfde aanroep die het geheugen bijwerkt, levert ook een korte samenvatting: onderwerp, afloop, spoed, aantal beurten, hoe vaak iets niet werd verstaan en één zin zonder namen. Bekende namen en telefoonnummers worden er nog eens uit gehaald. De gesprekstekst zit er nooit in. Na een kort gesprek maakt de slingbag zelf een eenvoudige samenvatting. De overzichten staan in `~/slingbag-data/hulp/samenvattingen.json` en zijn voorbereid om later naar het zorgplatform te sturen. |
+| Evaluatie | `evals/` | 30 scenario's (taakhulp, tijd, val en spoed, contact met de begeleider, medicijnen, verwarring, herhaalde vragen, activiteiten, Engels) om twee modellen te vergelijken. Toont eerst de geschatte kosten en verstuurt alleen iets met `--ja-ik-betaal`. In de nep-modus kost het niets. Een betaalde vergelijking is nog niet uitgevoerd. |
+
 ## Bluetoothspeaker
 
 1. Zet de speaker in koppelmodus (bij een JBL: bluetoothknop ingedrukt houden tot het lampje knippert).
@@ -187,6 +205,8 @@ Sleutel meteen meegeven bij het installeren kan ook: `SLINGBAG_OPENROUTER_KEY=sk
 | Gesproken antwoorden | `/dev/shm` (werkgeheugen) | tot het einde van het gesprek |
 | Herinneringen | `~/slingbag-data/hulp/herinneringen.json` | tot de begeleider ze wist (maximaal 150) |
 | Hulpvragen | `~/slingbag-data/hulp/hulpvragen.json` | laatste 100 |
+| Gespreksoverzichten | `~/slingbag-data/hulp/samenvattingen.json` | laatste 500; alleen vaste velden en één zin zonder namen, nooit de gesprekstekst |
+| Kosten en snelheid | `~/slingbag-data/hulp/kosten.jsonl` | alleen getallen per AI-aanroep; tot de begeleider het wist |
 | Volledige gesprekken | `~/slingbag-data/hulp/gesprekken/` | alleen als *Gesprekken tonen en bewaren* aan staat; standaard 7 dagen |
 | Logboek | `logboek.csv` | alleen tijdstip, duur en soort gebeurtenis, geen inhoud |
 
@@ -210,6 +230,7 @@ Na het einde van een zin duurt het zo ongeveer 3 seconden tot de slingbag begint
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -q                          # tests per requirement
 .venv/bin/python -m slingbag --simulatie --poort 8080  # open http://localhost:8080
+.venv/bin/python -m evals.runner --nep                 # evaluatie van de hulpknop, zonder kosten
 ```
 
 In de simulatie komen knopdrukken uit het testpaneel van de app en speelt de computer het geluid af (macOS: `afplay`). De hulpknop test je zonder microfoon met `--microfoon geen`: typ in de tab *Hulpknop* wat de gebruiker zegt. Geef de sleutel mee met `OPENROUTER_API_KEY=sk-or-... .venv/bin/python -m slingbag --simulatie --microfoon geen`. Met `SLINGBAG_DEBUG_STREAM=1` zie je het antwoord van het model binnenkomen; `journalctl -u slingbag -f` toont op de Pi per beurt hoe lang elk onderdeel duurt. Voor spraak in de simulatie haal je eerst de stemmen op met `./deploy/download-vendor.sh`.

@@ -22,10 +22,12 @@ DEFAULT_CONFIG = {
     # Statuslampje: "normaal", "discreet" (zwak en zonder knipperen) of "uit" (zie hardware.py).
     "lampje": "normaal",
     # Begeleiding per gebruiker: tempo, wachttijd en hoeveel uitleg. "profiel" is het actieve profiel.
+    # "spreekpauze_s" in een profiel: na hoeveel stilte de hulpknop de beurt als klaar ziet;
+    # None = de waarde van de hulpknop gebruiken.
     "profiel": "standaard",
     "profielen": [
         {"id": "standaard", "naam": "Standaard", "spreeksnelheid": 1.0, "antwoord_wachttijd_s": 60,
-         "knopuitleg": True, "korte_stappen": False}
+         "knopuitleg": True, "korte_stappen": False, "spreekpauze_s": None}
     ],
     # Uitgang: "aux" = 3,5mm-aansluiting, "bluetooth" = gekoppelde bluetoothspeaker (zie bluetooth.py).
     "speaker": {"soort": "aux", "adres": "", "naam": "", "wakker_houden": True},
@@ -64,6 +66,16 @@ DEFAULT_CONFIG = {
         "denkniveau": "low",
         "alleen_zdr": True,
         "geheugen_bijwerken": True,
+        # Apart model voor het bijwerken van het geheugen en de gespreksamenvatting na afloop.
+        "geheugenmodel": "anthropic/claude-sonnet-5.5",
+        # Na een gesprek met minder beurten van de gebruiker dan dit geen AI-aanroep voor het geheugen.
+        "geheugen_min_beurten": 2,
+        # Korte, gestructureerde samenvatting per gesprek (zonder namen of letterlijke tekst).
+        "samenvatting_maken": True,
+        # Systeemprompt alvast in de cache van het model zetten terwijl de begroeting speelt.
+        "cache_opwarmen": True,
+        # Korte opvulzinnen ("Even nadenken.") als het antwoord even op zich laat wachten.
+        "opvulzinnen": {"actief": True, "na_s": 1.2},
         "gesprekken_bewaren": False,
         "bewaartermijn_dagen": 7,
         "spreekpauze_s": 1.6,
@@ -88,12 +100,20 @@ DEFAULT_CONFIG = {
 
 ONLINE_STEMMEN = ["Achird", "Sulafat", "Kore", "Aoede", "Leda", "Charon", "Orus", "Puck"]
 
+# Keuzes voor het gespreks- en geheugenmodel in de app. Een eigen modelnaam invullen blijft mogelijk.
+MODELKEUZES = [
+    {"id": "anthropic/claude-sonnet-5.5", "naam": "Claude Sonnet 5.5 (standaard)", "notitie": ""},
+    {"id": "anthropic/claude-haiku-5.5", "naam": "Claude Haiku 5.5 (sneller en goedkoper)",
+     "notitie": "De kwaliteit van dit model voor deze doelgroep wordt nog geëvalueerd (zie evals/)."},
+]
+
 _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 _TOPIC = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _MAC = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 _MODEL = re.compile(r"^[a-z0-9~][a-z0-9._~:/-]{2,99}$")
 LAMPJE = ("normaal", "discreet", "uit")
+SPREEKPAUZE = (0.6, 5)
 SPREEKSNELHEID = (0.7, 1.3)
 ANTWOORD_WACHTTIJD = (10, 600)
 KORT_MAX = 200
@@ -160,6 +180,11 @@ def _validate_profiles(config: dict, errors: list[str]) -> None:
         for key in ("knopuitleg", "korte_stappen"):
             if not isinstance(prof.get(key), bool):
                 errors.append(f"{where}: '{key}' moet aan of uit zijn.")
+        pause = prof.get("spreekpauze_s")
+        low, high = SPREEKPAUZE
+        if pause is not None and (isinstance(pause, bool) or not isinstance(pause, (int, float))
+                                  or not low <= pause <= high):
+            errors.append(f"{where}: spreekpauze moet leeg zijn of tussen {low} en {high} seconden liggen.")
     if config.get("profiel") not in ids:
         errors.append("Kies een bestaand gebruikersprofiel.")
 
@@ -173,8 +198,20 @@ def active_profile(config: dict) -> dict:
     return profiles[0]
 
 
+def speaking_pause(config: dict) -> float:
+    """Stilte waarna de hulpknop de beurt als klaar ziet: eerst het profiel, anders de hulpknop."""
+    pause = active_profile(config).get("spreekpauze_s")
+    if isinstance(pause, (int, float)) and not isinstance(pause, bool):
+        return float(pause)
+    return float(config["hulpknop"]["spreekpauze_s"])
+
+
 def migrate(config: dict) -> dict:
-    """Zet instellingen van vóór 0.5.0 om: knopuitleg en antwoordwachttijd horen nu bij een gebruikersprofiel."""
+    """Zet oudere instellingen om.
+
+    0.5.0: knopuitleg en antwoordwachttijd horen bij een gebruikersprofiel.
+    0.5.1: elk profiel krijgt een eigen spreekpauze (leeg = de waarde van de hulpknop).
+    """
     tijden = config.get("tijden") if isinstance(config.get("tijden"), dict) else {}
     if not isinstance(config.get("profielen"), list):
         profile = copy.deepcopy(DEFAULT_CONFIG["profielen"][0])
@@ -187,6 +224,9 @@ def migrate(config: dict) -> dict:
         config["profiel"] = profile["id"]
     config.pop("knopuitleg", None)
     tijden.pop("antwoord_wachttijd_s", None)
+    for profile in config["profielen"]:
+        if isinstance(profile, dict):
+            profile.setdefault("spreekpauze_s", None)
     return config
 
 
@@ -316,10 +356,21 @@ def _validate_help(help_cfg, errors: list[str]) -> None:
     if not isinstance(help_cfg, dict):
         errors.append("Instellingen van de hulpknop ontbreken.")
         return
-    for key in ("actief", "alleen_zdr", "geheugen_bijwerken", "gesprekken_bewaren"):
+    for key in ("actief", "alleen_zdr", "geheugen_bijwerken", "gesprekken_bewaren", "samenvatting_maken",
+                "cache_opwarmen"):
         if not isinstance(help_cfg.get(key), bool):
             errors.append(f"Hulpknop: '{key}' moet aan of uit zijn.")
-    for key in ("model", "transcriptiemodel", "stemmodel"):
+    turns = help_cfg.get("geheugen_min_beurten")
+    if isinstance(turns, bool) or not isinstance(turns, int) or not 0 <= turns <= 10:
+        errors.append("Hulpknop: 'geheugen_min_beurten' moet een geheel getal van 0 tot en met 10 zijn.")
+    fillers = help_cfg.get("opvulzinnen")
+    if not isinstance(fillers, dict) or not isinstance(fillers.get("actief"), bool):
+        errors.append("Hulpknop: opvulzinnen moeten aan of uit staan.")
+    else:
+        delay = fillers.get("na_s")
+        if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not 0.5 <= delay <= 5:
+            errors.append("Hulpknop: opvulzin na zoveel seconden moet tussen 0.5 en 5 liggen.")
+    for key in ("model", "transcriptiemodel", "stemmodel", "geheugenmodel"):
         if not isinstance(help_cfg.get(key), str) or not _MODEL.match(help_cfg[key]):
             errors.append(f"Hulpknop: '{key}' is geen geldige modelnaam.")
     if help_cfg.get("denkniveau") not in ("minimal", "low", "medium", "high"):

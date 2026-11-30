@@ -341,6 +341,16 @@ function renderProfiles() {
     });
     const wait = h("input", { type: "number", min: 10, max: 600, value: p.antwoord_wachttijd_s });
     wait.addEventListener("input", () => { p.antwoord_wachttijd_s = parseInt(wait.value, 10) || 0; markDirty(); });
+    // Leeg = de spreekpauze van de hulpknop gebruiken.
+    const pause = h("input", {
+      type: "number", min: 0.6, max: 5, step: 0.1, value: p.spreekpauze_s ?? "",
+      placeholder: `zelfde als hulpknop (${config.hulpknop.spreekpauze_s} s)`,
+    });
+    pause.addEventListener("input", () => {
+      const value = parseFloat(pause.value);
+      p.spreekpauze_s = Number.isFinite(value) ? value : null;
+      markDirty();
+    });
     const toggle = (key, label) => {
       const box = h("input", { type: "checkbox", checked: p[key] });
       box.addEventListener("change", () => { p[key] = box.checked; markDirty(); });
@@ -354,6 +364,7 @@ function renderProfiles() {
         { tekst: (p.korte_stappen && sample?.kort) || sample?.tekst || "Pak je favoriete kopje." },
         { snelheid: p.spreeksnelheid }) }, "Laat horen op de slingbag"),
       h("label", {}, "Wachten op antwoord (seconden)", wait),
+      h("label", {}, "Hulpknop: na zoveel seconden stilte klaar met praten", pause),
       toggle("knopuitleg", "Knoppen uitleggen bij uitnodiging en eerste stap"),
       toggle("korte_stappen", "Korte versie van de stappen gebruiken (als die is ingevuld)"),
       h("button", {
@@ -371,7 +382,7 @@ function renderProfiles() {
 
 $("#nieuw-profiel").addEventListener("click", () => {
   const n = Math.max(1, ...config.profielen.map((p) => parseInt(p.id.replace(/^p/, ""), 10) || 1)) + 1;
-  config.profielen.push({ id: `p${n}`, naam: `Gebruiker ${n}`, spreeksnelheid: 1, antwoord_wachttijd_s: 60, knopuitleg: true, korte_stappen: false });
+  config.profielen.push({ id: `p${n}`, naam: `Gebruiker ${n}`, spreeksnelheid: 1, antwoord_wachttijd_s: 60, knopuitleg: true, korte_stappen: false, spreekpauze_s: null });
   renderProfiles();
   markDirty();
 });
@@ -568,7 +579,7 @@ const PHASE_LIGHT = { verbinden: "aan", luisteren: "aan", denken: "pulseren", sp
 const SOORT_LABELS = {
   persoon: "persoon", voorkeur: "voorkeur", routine: "routine", gezondheid: "gezondheid", afspraak: "afspraak", overig: "overig",
 };
-let helpOptions = { online_stemmen: [], soorten: Object.keys(SOORT_LABELS) };
+let helpOptions = { online_stemmen: [], soorten: Object.keys(SOORT_LABELS), modellen: [] };
 let lastOpenCount = 0;
 let lastTranscript = "";
 
@@ -588,9 +599,19 @@ $$("[data-pad]").forEach((el) => {
     else if (el.type === "number" || el.type === "range") value = parseFloat(el.value) || 0;
     setPath(config, el.dataset.pad, value);
     if (el.dataset.pad.endsWith("spreeksnelheid")) $("#snelheid-waarde").textContent = `${value}×`;
+    if (el.dataset.pad.endsWith("model")) updateModelNote();
     markDirty();
   });
 });
+
+// Bij een model dat nog wordt geëvalueerd (zoals Claude Haiku 5.5) een korte toelichting tonen.
+function updateModelNote() {
+  const chosen = [config.hulpknop.model, config.hulpknop.geheugenmodel];
+  const notes = (helpOptions.modellen || []).filter((m) => m.notitie && chosen.includes(m.id))
+    .map((m) => `${m.naam}: ${m.notitie}`);
+  $("#model-notitie").textContent = notes.join(" ");
+  $("#model-notitie").classList.toggle("hidden", notes.length === 0);
+}
 
 async function renderHelpSettings() {
   helpOptions = await api("/api/hulp/opties").catch(() => helpOptions);
@@ -598,12 +619,14 @@ async function renderHelpSettings() {
   const voices = [...new Set([...helpOptions.online_stemmen, config.hulpknop.online_stem])];
   voiceSelect.replaceChildren(...voices.map((v) => h("option", { value: v }, v)));
   $("#herinnering-soort").replaceChildren(...helpOptions.soorten.map((k) => h("option", { value: k }, SOORT_LABELS[k] || k)));
+  $("#modelkeuzes").replaceChildren(...(helpOptions.modellen || []).map((m) => h("option", { value: m.id }, m.naam)));
   $$("[data-pad]").forEach((el) => {
     const value = getPath(config, el.dataset.pad);
     if (el.type === "checkbox") el.checked = !!value;
     else el.value = value ?? "";
   });
   $("#snelheid-waarde").textContent = `${config.hulpknop.spreeksnelheid}×`;
+  updateModelNote();
   renderWindows();
   loadKey();
 }
@@ -662,8 +685,63 @@ function updateHelpStatus(hulp) {
 }
 
 async function loadHelp() {
-  await Promise.all([loadRequests(), loadMemories(), loadConversations(), loadKey()]);
+  await Promise.all([loadRequests(), loadMemories(), loadConversations(), loadKey(), loadSummaries(), loadCosts()]);
 }
+
+const CATEGORIE_LABELS = {
+  taakhulp: "hulp bij een taak", tijd_en_planning: "tijd en planning", contact_begeleider: "contact met begeleider",
+  gezondheid: "gezondheid", medicatie: "medicijnen", veiligheid: "veiligheid", onrust_of_verwarring: "onrust of verwarring",
+  gezelschap: "gezelschap", activiteit: "activiteit", overig: "overig",
+};
+const UITKOMST_LABELS = {
+  geholpen: "geholpen", doorverwezen_naar_begeleider: "doorgegeven aan begeleider", activiteit_gestart: "activiteit gestart",
+  niet_opgelost: "niet opgelost", afgebroken: "afgebroken",
+};
+
+async function loadSummaries() {
+  const items = await api("/api/hulp/samenvattingen").catch(() => []);
+  $("#samenvattingen").replaceChildren(...(items.length ? items.slice(0, 30).map((s) => h("div", { class: "request" },
+    h("div", { class: "request-head" },
+      `${s.spoed ? "🚨 Spoed · " : ""}${time(s.begin)} · ${CATEGORIE_LABELS[s.categorie] || s.categorie} · ${UITKOMST_LABELS[s.uitkomst] || s.uitkomst}`),
+    h("div", {}, s.korte_samenvatting || ""),
+    h("div", { class: "muted small" },
+      `${s.beurten} beurten · ${s.niet_verstaan}× niet verstaan · ${Math.round(s.duur_s / 6) / 10} min${s.bron === "pi" ? " · samengevat door de slingbag zelf" : ""}`)))
+    : [h("p", { class: "muted" }, "Nog geen gespreksoverzichten.")]));
+}
+$("#samenvattingen-wissen").addEventListener("click", async () => {
+  if (!confirm("Alle gespreksoverzichten wissen?")) return;
+  await api("/api/hulp/samenvattingen", { method: "DELETE" });
+  loadSummaries();
+});
+
+function dollars(usd) { return usd == null ? "—" : `$${Number(usd).toFixed(usd < 0.1 ? 4 : 2)}`; }
+function secs(s) { return s == null ? "—" : `${String(s).replace(".", ",")} s`; }
+
+async function loadCosts() {
+  const data = await api("/api/hulp/kosten").catch(() => ({ dagen: [] }));
+  if (!data.dagen.length) {
+    $("#kosten").replaceChildren(h("p", { class: "muted" }, "Nog geen aanroepen."));
+    return;
+  }
+  const head = h("tr", {}, ...["Dag", "Aanroepen", "Kosten", "Eerste zin", "Spraak naar tekst", "Stem per zin"].map((t) => h("th", {}, t)));
+  const body = data.dagen.map((d) => {
+    const kind = (k) => d.per_soort[k] || {};
+    const cost = dollars(d.kosten_usd) + (d.kosten_onbekend ? ` (+${d.kosten_onbekend} onbekend)` : "");
+    return h("tr", {},
+      h("td", {}, new Date(d.datum).toLocaleDateString("nl-NL", { weekday: "short", day: "numeric", month: "short" })),
+      h("td", {}, `${d.aanroepen}${d.fouten ? ` (${d.fouten} mislukt)` : ""}`),
+      h("td", {}, cost),
+      h("td", {}, secs(kind("gesprek").gem_eerste_zin_s)),
+      h("td", {}, secs(kind("transcriptie").gem_duur_s)),
+      h("td", {}, secs(kind("stem").gem_duur_s)));
+  });
+  $("#kosten").replaceChildren(h("table", {}, h("thead", {}, head), h("tbody", {}, ...body)));
+}
+$("#kosten-wissen").addEventListener("click", async () => {
+  if (!confirm("Het kostenoverzicht wissen?")) return;
+  await api("/api/hulp/kosten", { method: "DELETE" });
+  loadCosts();
+});
 
 async function loadKey() {
   const key = await api("/api/hulp/sleutel").catch(() => null);

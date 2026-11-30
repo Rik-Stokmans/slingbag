@@ -206,11 +206,13 @@ class FakeClient:
         self.replies = list(replies)
         self.key = key
         self.calls = []
+        self.memory_calls = []
+        self.memory_answer = '{"toevoegen": [{"tekst": "Zet graag zelf koffie.", "soort": "voorkeur"}]}'
 
     def available(self):
         return self.key
 
-    def chat_stream(self, messages, tools=None, on_text=None, should_stop=None, max_tokens=0):
+    def chat_stream(self, messages, tools=None, on_text=None, should_stop=None, max_tokens=0, meta=None):
         self.calls.append(messages)
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
@@ -222,8 +224,9 @@ class FakeClient:
             {"id": f"c{i}", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}}
             for i, (n, a) in enumerate(calls)])
 
-    def chat(self, messages, **_):
-        return '{"toevoegen": [{"tekst": "Zet graag zelf koffie.", "soort": "voorkeur"}]}'
+    def chat(self, messages, **kwargs):
+        self.memory_calls.append(kwargs)
+        return self.memory_answer
 
     def transcribe(self, wav):
         return "getranscribeerd"
@@ -233,6 +236,10 @@ class FakeVoice:
     def __init__(self):
         self.said = []
         self.sounds = []
+        self.fillers = []
+        self.prepared = []
+        self.not_cached = set()
+        self.slow = False
         self.audio = FakeAudio()
         self.audio.playing = False
 
@@ -252,8 +259,21 @@ class FakeVoice:
     def play(self, paths, interrupted=None):
         return True
 
-    def utterance(self, interrupted, thinking_after_s=1.8):
+    def cached(self, text):
+        return None if text in self.not_cached else Path(f"zin-{text}.wav")
+
+    def prepare(self, texts):
+        self.prepared.extend(texts)
+
+    def utterance(self, interrupted, thinking_after_s=1.8, filler=None, filler_after_s=1.2):
         voice = self
+        if filler is not None and self.slow:
+            # Het model is traag: het antwoord vraagt om een opvulzin.
+            choice = filler()
+            if choice:
+                voice.fillers.append(choice[1])
+            if filler() is not None:
+                voice.fillers.append("TWEEDE OPVULZIN IN DEZELFDE BEURT")
 
         class U:
             paths = [Path("a.wav")]
@@ -328,6 +348,9 @@ def wait_until(predicate, timeout=5):
 
 
 def test_blue_in_rest_starts_conversation_with_ping_and_greeting(helpenv):
+    config = helpenv.store.get()
+    config["hulpknop"]["geheugen_min_beurten"] = 1  # ook na één beurt het geheugen bijwerken
+    helpenv.store.save(config)
     assistant, client, voice = helpenv.make([("Graag gedaan. Dag Jan!", [("gesprek_beeindigen", {})])])
     helpenv.controller.press("blauw")
     assert helpenv.controller.state == HULPGESPREK
