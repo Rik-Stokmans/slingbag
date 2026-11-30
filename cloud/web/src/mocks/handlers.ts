@@ -2,7 +2,6 @@
 // Bedoeld voor de demomodus (VITE_API_MODE=mock) en voor tests. Handtekeningen zijn hier nep: de
 // echte API ondertekent met Ed25519 (docs/protocol.md).
 import { http, HttpResponse, type HttpResponseResolver } from "msw";
-import type { AiBudgetStatus, ClientAanvulling, TranscriptSummary } from "../api/aanvullingen";
 import type { Identity, Schemas } from "../api/client";
 import { normalizePairingCode } from "../bluetooth/protocol";
 import { addDays, db, mondayOf, newId } from "./db";
@@ -288,38 +287,43 @@ function validateCommand(body: Record<string, unknown>, deviceId: string): Recor
 
 const fakeSignature = (what: string) => `demo-niet-ondertekend-${what}`;
 
-/** Velden waarmee de slingbag een melding voor de cloud ondertekent (status, ack, settings_result). */
-interface SignedReport {
-  t?: string;
-  device_id?: string;
-  key_id?: string;
-  signature?: string;
-}
-
 /**
- * De echte API controleert de Ed25519-handtekening van het apparaat; de nep-API kijkt alleen of de
- * melding ondertekend is, van dit apparaat komt en van het juiste soort is.
+ * Ondertekend apparaatrapport (docs/protocol.md 7.4): {device_id, kind, body, ts, signature}, los of in
+ * een envelop {"t":…,"report":{…}}. De echte API controleert de Ed25519-handtekening van het apparaat;
+ * de nep-API kijkt alleen of het rapport ondertekend is, van dit apparaat komt en van het juiste soort is.
+ * Geeft de body terug, of null als het rapport niet klopt.
  */
-function isSignedBy(report: SignedReport, deviceId: string, kind: string): boolean {
-  return typeof report.signature === "string" && report.signature.length > 0 && report.device_id === deviceId && report.t === kind;
+function signedReportBody<T>(raw: unknown, deviceId: string, kind: S["DeviceReport"]["kind"]): T | null {
+  const outer = raw as { report?: unknown } | null;
+  const report = (outer && typeof outer.report === "object" && outer.report !== null ? outer.report : raw) as Partial<S["DeviceReport"]> | null;
+  if (!report || typeof report !== "object") return null;
+  if (typeof report.signature !== "string" || !report.signature || report.device_id !== deviceId || report.kind !== kind) return null;
+  if (typeof report.ts !== "string" || !report.body || typeof report.body !== "object") return null;
+  return report.body as T;
 }
 
-const unsignedReport = () => apiError(400, "ongeldig", "De melding is niet door dit apparaat ondertekend.");
+const unsignedReport = () =>
+  apiError(400, "ongeldig", "Dit rapport moet door de slingbag ondertekend zijn (domein slingbag/device-report/v1) en de handtekening moet kloppen.");
 
-function budgetStatus(): AiBudgetStatus {
+function budgetStatus(admin = true): S["AiBudgetStatus"] {
   const budget = db.aiSettings.monthly_budget_eur ?? null;
   const exceeded = budget !== null && db.aiSpentEur >= budget;
+  const spent = Math.round(db.aiSpentEur * 100) / 100;
   return {
     month: new Date().toISOString().slice(0, 7),
-    monthly_budget_eur: budget,
-    spent_eur: Math.round(db.aiSpentEur * 100) / 100,
+    limit_eur: budget,
+    spent_eur: admin ? spent : null,
+    spent_usd: admin ? Math.round((spent / 0.92) * 100) / 100 : null,
+    usd_eur_rate: 0.92,
     exceeded,
-    blocked: exceeded ? ["vraagbox", "weekoverzicht"] : [],
+    paused_features: exceeded ? ["trends_vraag", "trends_overzicht"] : [],
+    help_button: "De hulpknop werkt altijd door, ook als het budget bereikt is.",
+    ...(exceeded ? { message: "Het AI-budget van deze maand is bereikt. De vraagbox en de automatische weekoverzichten staan stil." } : {}),
   };
 }
 
 const budgetOp = () =>
-  apiError(402, "budget_op", "Het AI-budget van deze maand is op. De vraagbox en de weekoverzichten staan stil; de hulpknop werkt door.");
+  apiError(402, "budget_bereikt", "Het AI-budget van deze maand is op. De vraagbox en de weekoverzichten staan stil; de hulpknop werkt door.");
 
 function makeDigestSummary(series: S["TrendSeries"], name: string): Pick<S["Digest"], "summary" | "signals"> {
   const topCategory = Object.entries(series.by_category ?? {}).sort((a, b) => b[1] - a[1])[0];
@@ -417,8 +421,14 @@ export const handlers = [
     route("admin", async ({ body, me }) => {
       const b = (await body()) as S["OrganisationUpdate"];
       if (b.name !== undefined && !b.name.trim()) return invalid({ name: "Vul een naam in." });
+      const days = b.transcript_bewaartermijn_dagen;
+      if (days !== undefined && (!Number.isInteger(days) || days < 1 || days > 90)) {
+        return invalid({ transcript_bewaartermijn_dagen: "Kies een bewaartermijn van 1 tot en met 90 dagen." });
+      }
       if (b.name) db.org.name = b.name.trim();
-      audit(me, "org.updated", "organisation", db.org.id);
+      const before = db.org.transcript_bewaartermijn_dagen;
+      if (days !== undefined) db.org.transcript_bewaartermijn_dagen = days;
+      audit(me, "org.updated", "organisation", db.org.id, days !== undefined && days !== before ? { transcript_bewaartermijn_dagen: [before, days] } : {});
       return HttpResponse.json(db.org);
     }),
   ),
@@ -684,7 +694,7 @@ export const handlers = [
     route("wijzigen", async ({ params, body, me }) => {
       const c = db.clients.find((x) => x.id === params.clientId);
       if (!c) return notFound("Deze cliënt");
-      const b = (await body()) as S["ClientUpdate"] & ClientAanvulling;
+      const b = (await body()) as S["ClientUpdate"];
       if (b.transcripten_delen !== undefined && me.role !== "admin") {
         return apiError(403, "geen_toegang", "Alleen een beheerder mag transcripten delen aan- of uitzetten.");
       }
@@ -1088,8 +1098,8 @@ export const handlers = [
     route("wijzigen", async ({ params, body }) => {
       const d = db.devices.find((x) => x.id === params.deviceId);
       if (!d) return notFound("Dit apparaat");
-      const b = (await body()) as unknown as S["SettingsAck"] & SignedReport;
-      if (!isSignedBy(b, d.id, "settings_result")) return unsignedReport();
+      const b = signedReportBody<S["SettingsAck"]>(await body(), d.id, "settings_result");
+      if (!b) return unsignedReport();
       const pkg = db.packages[d.id]?.find((p) => p.summary.version === b.version);
       if (!pkg) return notFound("Dit pakket");
       if (b.result === "toegepast") {
@@ -1181,9 +1191,9 @@ export const handlers = [
     `${API}/relay/devices/:deviceId/status`,
     route("wijzigen", async ({ params, body }) => {
       if (!db.statuses[params.deviceId!]) return notFound("Dit apparaat");
-      const b = (await body()) as unknown as S["DeviceStatus"] & SignedReport;
-      if (!isSignedBy(b, params.deviceId!, "status")) return unsignedReport();
-      const { t: _t, device_id: _d, signature: _s, key_id: _k, ...status } = b;
+      const b = signedReportBody<S["DeviceStatus"] & { t?: string }>(await body(), params.deviceId!, "status");
+      if (!b) return unsignedReport();
+      const { t: _t, ...status } = b;
       setStatus(params.deviceId!, status, "relay");
       return noContent();
     }),
@@ -1193,8 +1203,8 @@ export const handlers = [
     route("wijzigen", async ({ params, body }) => {
       const list = db.commands[params.deviceId!];
       if (!list) return notFound("Dit apparaat");
-      const b = (await body()) as unknown as S["CommandAck"] & SignedReport;
-      if (!isSignedBy(b, params.deviceId!, "ack")) return unsignedReport();
+      const b = signedReportBody<S["CommandAck"]>(await body(), params.deviceId!, "command_ack");
+      if (!b) return unsignedReport();
       const record = list.find((c) => c.cmd_id === b.cmd_id);
       if (!record) return notFound("Deze opdracht");
       if (!record.acked_at) {
@@ -1315,39 +1325,42 @@ export const handlers = [
   http.get(`${API}/ai/settings`, route("lezen", () => HttpResponse.json(db.aiSettings))),
   http.put(
     `${API}/ai/settings`,
-    route("admin", async ({ body }) => {
-      const b = (await body()) as S["AiSettingsInput"] & { transcript_bewaartermijn_dagen?: number };
-      const days = b.transcript_bewaartermijn_dagen;
-      if (days !== undefined && (!Number.isInteger(days) || days < 1 || days > 90)) {
-        return invalid({ transcript_bewaartermijn_dagen: "Kies een bewaartermijn tussen 1 en 90 dagen." });
-      }
+    route("admin", async ({ body, me }) => {
+      const b = (await body()) as S["AiSettingsInput"];
       if (b.monthly_budget_eur != null && b.monthly_budget_eur < 0) return invalid({ monthly_budget_eur: "Het budget kan niet negatief zijn." });
-      Object.assign(db.aiSettings, b, { updated_at: iso(), zdr_only: true });
+      if (b.zdr_only !== undefined && b.zdr_only !== db.aiSettings.zdr_only) {
+        audit(me, b.zdr_only ? "ai.zdr_only.aan" : "ai.zdr_only.uit", "ai_settings", null);
+      }
+      Object.assign(db.aiSettings, b, { updated_at: iso() });
       return HttpResponse.json(db.aiSettings);
     }),
   ),
-  http.get(`${API}/ai/budget`, route("lezen", () => HttpResponse.json(budgetStatus()))),
+  http.get(`${API}/ai/budget`, route("lezen", ({ me }) => HttpResponse.json(budgetStatus(me.role === "admin")))),
 
   // ---------------------------------------------------------------- transcripten
   // Alleen beheerder en begeleider; elke keer dat een transcript wordt geopend, komt dat in het auditlog.
   http.get(
     `${API}/clients/:clientId/transcripts`,
-    route("wijzigen", ({ params, request }) => {
-      if (!db.clients.some((c) => c.id === params.clientId)) return notFound("Deze cliënt");
+    route("wijzigen", ({ params, request, me }) => {
+      const client = db.clients.find((c) => c.id === params.clientId);
+      if (!client) return notFound("Deze cliënt");
       const now = Date.now();
-      const items: TranscriptSummary[] = db.transcripts
+      const limit = Number(new URL(request.url).searchParams.get("limit") ?? 50);
+      const items: S["TranscriptSummary"][] = db.transcripts
         .filter((t) => t.client_id === params.clientId && Date.parse(t.expires_at) > now)
         .sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))
-        .map(({ lines: _lines, ...summary }) => summary);
-      return HttpResponse.json(page(items, request));
+        .slice(0, limit)
+        .map(({ content: _content, ...summary }) => summary);
+      audit(me, "transcript.listed", "client", client.id, { count: items.length });
+      return HttpResponse.json({ items, transcripten_delen: Boolean(client.transcripten_delen) });
     }),
   ),
   http.get(
-    `${API}/clients/:clientId/transcripts/:transcriptId`,
+    `${API}/transcripts/:transcriptId`,
     route("wijzigen", ({ params, me }) => {
-      const t = db.transcripts.find((x) => x.id === params.transcriptId && x.client_id === params.clientId && Date.parse(x.expires_at) > Date.now());
+      const t = db.transcripts.find((x) => x.id === params.transcriptId && Date.parse(x.expires_at) > Date.now());
       if (!t) return notFound("Dit transcript");
-      audit(me, "transcript.gelezen", "transcript", t.id, { client_id: t.client_id });
+      audit(me, "transcript.viewed", "conversation_transcript", t.id, { client_id: t.client_id });
       return HttpResponse.json(t);
     }),
   ),

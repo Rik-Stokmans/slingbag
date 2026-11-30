@@ -628,9 +628,17 @@ export interface paths {
          * Apparaat koppelt zich met de code en zijn publieke sleutel
          * @description Rechtstreeks door de Pi of doorgegeven door de telefoon (bluetooth of hotspot); het bericht
          *     is hetzelfde. `proof` bewijst dat het apparaat de privésleutel heeft (docs/protocol.md).
-         *     Een code die al gebruikt is, is voor de cloud niet meer op te zoeken en geeft dus `404`;
-         *     `409` komt bij een gelijktijdige claim van dezelfde code of als de sleutel bij een actief
-         *     apparaat hoort.
+         *
+         *     Een herhaald verzoek met dezelfde code én dezelfde publieke sleutel, zolang de code nog
+         *     geldig is, geeft hetzelfde antwoord (`201`, zelfde `device_id`), bijvoorbeeld als het eerste
+         *     antwoord onderweg verloren ging. Elk ander hergebruik van een gebruikte code geeft `409`,
+         *     net als een sleutel die bij een actief apparaat hoort. Onbekende, verlopen of verbrande codes
+         *     geven `404`.
+         *
+         *     Mislukte pogingen per code (fout bewijs, hergebruik door een ander apparaat) worden in de
+         *     database geteld; na 5 is de code verbrand, voor alle API-instanties samen. Daarnaast is er
+         *     een limiet per IP-adres (achter een proxy: de meest rechtse waarde van X-Forwarded-For min
+         *     `TRUSTED_PROXY_HOPS`).
          */
         post: operations["claimPairingCode"];
         delete?: never;
@@ -733,6 +741,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/device/unpair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apparaat ontkoppelt zichzelf
+         * @description De slingbag ontkoppelt zichzelf, bijvoorbeeld na het wissen van de koppeling op het apparaat.
+         *     Daarna werkt het apparaattoken meteen niet meer (`403`) en wordt de publieke sleutel in de cloud
+         *     onbruikbaar gemaakt; opnieuw koppelen kan met een nieuwe koppelcode (nieuw `device_id`).
+         *     In het auditlog staat het apparaat zelf als actor (`device.unpaired`).
+         */
+        post: operations["unpairDevice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/device/settings": {
         parameters: {
             query?: never;
@@ -759,7 +790,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Apparaat meldt dat een pakket is toegepast of geweigerd */
+        /**
+         * Apparaat meldt dat een pakket is toegepast of geweigerd
+         * @description De body is een door het apparaat ondertekend rapport (`DeviceReport`, domein
+         *     `slingbag/device-report/v1`) met `kind: settings_result` en als `body` een `SettingsAck`.
+         *     Zonder geldige handtekening: `400`. Een envelop `{"report": {…}}` mag ook.
+         */
         post: operations["ackDeviceSettings"];
         delete?: never;
         options?: never;
@@ -776,7 +812,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Gebeurtenissenbatch (apparaat), idempotent op (device_id, seq) */
+        /**
+         * Gebeurtenissenbatch (apparaat), idempotent op (device_id, seq)
+         * @description Een seq die al eerder binnenkwam, wordt overgeslagen (idempotent). Dezelfde seq twee keer in
+         *     één batch is een fout: dan wordt de hele batch geweigerd (`422`).
+         */
         post: operations["postDeviceEvents"];
         delete?: never;
         options?: never;
@@ -890,7 +930,8 @@ export interface paths {
         put?: never;
         /**
          * Door de telefoon doorgegeven gebeurtenissen (via bluetooth gelezen)
-         * @description De batch moet door het apparaat ondertekend zijn; de telefoon kan niets wijzigen.
+         * @description Alleen admin en begeleider. De batch moet door het apparaat ondertekend zijn; de telefoon kan
+         *     niets wijzigen. Een ontkoppeld apparaat geeft `409`.
          */
         post: operations["relayDeviceEvents"];
         delete?: never;
@@ -908,7 +949,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Door de telefoon doorgegeven bevestiging van een pakket */
+        /**
+         * Door de telefoon doorgegeven bevestiging van een pakket
+         * @description Alleen admin en begeleider. De body is het ondertekende rapport van het apparaat
+         *     (`DeviceReport` met `kind: settings_result`), ongewijzigd doorgegeven, los of in een envelop
+         *     `{"t":"settings_result","report":{…}}`. Zonder geldige handtekening `400`, ontkoppeld apparaat `409`.
+         */
         post: operations["relaySettingsAck"];
         delete?: never;
         options?: never;
@@ -928,10 +974,75 @@ export interface paths {
         /**
          * Kort geldig relaytoken om via bluetooth het logboek te lezen
          * @description Het logboek van de Pi is niet door de cloud ondertekend. Daarom vraagt de Pi bij het lezen via
-         *     bluetooth om dit token (scope `log`, 5 minuten geldig), zodat alleen ingelogde medewerkers van
-         *     de eigen organisatie gebeurtenissen kunnen ophalen.
+         *     bluetooth (logboek en samenvattingen) om dit token (scope `log`, 5 minuten geldig), zodat alleen
+         *     ingelogde medewerkers van de eigen organisatie gebeurtenissen kunnen ophalen. Alleen admin en
+         *     begeleider krijgen een token; alleen-lezen krijgt `403`.
          */
         post: operations["createRelayToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/device/conversations/{conversationId}/transcript": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Transcriptie van een hulpknopgesprek (alleen als de cliënt dat heeft aangezet)
+         * @description Opt-in: alleen als `transcripten_delen` bij de cliënt aan staat op het moment van ontvangen,
+         *     anders `403`. Idempotent per apparaat en `conversationId`: nog eens sturen geeft `200` met het
+         *     bestaande id. De inhoud wordt niet gelogd, alleen admin en begeleider kunnen hem lezen (met
+         *     een auditregel), en hij wordt verwijderd na de bewaartermijn van de organisatie. De
+         *     trendomgeving en AI-prompts gebruiken transcripties nooit.
+         */
+        put: operations["uploadConversationTranscript"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/clients/{clientId}/transcripts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Transcripties van een cliënt (admin en begeleider)
+         * @description Zonder inhoud; alleen binnen de bewaartermijn. Elke keer opvragen komt in het auditlog.
+         */
+        get: operations["listClientTranscripts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/transcripts/{transcriptId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Eén transcriptie met inhoud (admin en begeleider)
+         * @description Alleen binnen de bewaartermijn. Elke keer lezen komt in het auditlog (`transcript.viewed`).
+         */
+        get: operations["getTranscript"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1034,7 +1145,13 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Door de telefoon doorgegeven status (via bluetooth gelezen) */
+        /**
+         * Door de telefoon doorgegeven status (via bluetooth gelezen)
+         * @description Alleen admin en begeleider. De body is het ondertekende rapport van het apparaat
+         *     (`DeviceReport` met `kind: status` en als `body` een `DeviceStatus`), los of in een envelop.
+         *     Zonder geldige handtekening `400`; ontkoppeld apparaat of een status die ouder is dan de
+         *     laatst bewaarde `409`.
+         */
         post: operations["relayDeviceStatus"];
         delete?: never;
         options?: never;
@@ -1051,7 +1168,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Door de telefoon doorgegeven bevestiging van een opdracht */
+        /**
+         * Door de telefoon doorgegeven bevestiging van een opdracht
+         * @description Alleen admin en begeleider. De body is het ondertekende rapport van het apparaat
+         *     (`DeviceReport` met `kind: command_ack` en als `body` een `CommandAck`), los of in een envelop.
+         *     Zonder geldige handtekening `400`, ontkoppeld apparaat `409`. Alleen de eerste bevestiging telt.
+         */
         post: operations["relayCommandAck"];
         delete?: never;
         options?: never;
@@ -1114,7 +1236,8 @@ export interface paths {
          *     `klaar` of `mislukt`). Het model krijgt alleen vaste cijfers en de opgeslagen korte
          *     samenvattingen; signalen zonder geldige onderbouwing worden weggegooid. Een week zonder
          *     gebruik krijgt een overzicht zonder modelaanroep. Daarnaast maakt een planner in de API na
-         *     afloop van elke week automatisch de ontbrekende overzichten.
+         *     afloop van elke week automatisch de ontbrekende overzichten. Is het AI-maandbudget van de
+         *     organisatie bereikt, dan `402` (en slaat de planner de organisatie over).
          */
         post: operations["generateClientDigest"];
         delete?: never;
@@ -1154,6 +1277,8 @@ export interface paths {
          * Vraag in gewone taal over het gebruik van de hulpknop
          * @description Het model mag alleen vaste, org-gebonden aggregaatfuncties als tools aanroepen (nooit vrije
          *     SQL). Het antwoord noemt signalen, geen diagnoses, en laat zien welke cijfers zijn gebruikt.
+         *     Teksten van het apparaat (herhaalde vragen) gaan alleen afgebakend als citaat naar het model.
+         *     Vóór elke modelaanroep wordt het AI-maandbudget gecontroleerd; is het bereikt, dan `402`.
          */
         post: operations["askTrendQuestion"];
         delete?: never;
@@ -1174,7 +1299,9 @@ export interface paths {
         /**
          * Gesprek voor de hulpknop (stream)
          * @description Zelfde body als OpenRouter `/chat/completions` maar zonder `model` en `provider`: die zet de
-         *     gateway uit org_ai_settings, met provider `{zdr: true, data_collection: "deny"}`. Met
+         *     gateway uit org_ai_settings, met provider `{zdr: true, data_collection: "deny"}` (zonder `zdr`
+         *     als een admin `zdr_only` heeft uitgezet). Het AI-maandbudget houdt de hulpknop nooit tegen;
+         *     is het bereikt, dan krijgt het antwoord de header `X-Slingbag-Budget: overschreden`. Met
          *     `stream: true` komt het antwoord als Server-Sent Events, ongewijzigd doorgegeven
          *     (`data: {…}` regels, afgesloten met `data: [DONE]`). De inhoud wordt niet gelogd of bewaard.
          */
@@ -1318,6 +1445,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/ai/budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stand van het AI-maandbudget (voor de waarschuwing in de web-app)
+         * @description De kosten van deze maand (in de tijdzone van REPORT_TIMEZONE) uit ai_usage, omgerekend van dollar
+         *     naar euro met `USD_EUR_RATE` (standaard 0,92). Is het budget bereikt, dan staan de vraagbox en
+         *     de automatische weekoverzichten stil (`paused_features`); de hulpknop werkt altijd door.
+         *     Alleen beheerders zien de bedragen; andere medewerkers zien alleen of het budget bereikt is.
+         */
+        get: operations["getAiBudget"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1396,9 +1546,12 @@ export interface components {
             slug: string;
             /** Format: date-time */
             created_at: string;
+            /** @description Zo lang blijven opt-in transcripties bewaard (standaard 30 dagen). */
+            transcript_bewaartermijn_dagen: number;
         };
         OrganisationUpdate: {
             name?: string;
+            transcript_bewaartermijn_dagen?: number;
         };
         Location: {
             /** Format: uuid */
@@ -1608,6 +1761,8 @@ export interface components {
             help_profile: components["schemas"]["HelpProfile"];
             caretaker: components["schemas"]["Caretaker"];
             help_settings: components["schemas"]["HelpSettings"];
+            /** @description Mag de slingbag transcripties van hulpknopgesprekken sturen? Standaard uit. */
+            transcripten_delen?: boolean;
             devices?: string[];
             /** Format: date-time */
             created_at: string;
@@ -1637,6 +1792,8 @@ export interface components {
             help_profile?: components["schemas"]["HelpProfile"];
             caretaker?: components["schemas"]["Caretaker"];
             help_settings?: components["schemas"]["HelpSettings"];
+            /** @description Alleen een admin mag dit wijzigen (anders `403`); elke wijziging komt in het auditlog. */
+            transcripten_delen?: boolean;
         };
         ClientActivity: {
             /** Format: uuid */
@@ -1871,6 +2028,8 @@ export interface components {
                     naam?: string;
                 };
                 begeleider?: components["schemas"]["Caretaker"];
+                /** @description Gaat altijd mee; staat het uit, dan stuurt de slingbag geen transcripties. */
+                transcripten_delen?: boolean;
             };
         };
         /** @description Ondertekend met de cloudsleutel, domein slingbag/settings/v1 (docs/protocol.md). */
@@ -1904,6 +2063,59 @@ export interface components {
             expires_at: string;
             key_id: string;
             signature: string;
+        };
+        /**
+         * @description Door het apparaat ondertekend rapport, domein `slingbag/device-report/v1`, ondertekend zoals
+         *     een gebeurtenissenbatch (canonieke JSON zonder `signature`). Zie docs/protocol.md 7.4 en de
+         *     testvector `device_report`.
+         */
+        DeviceReport: {
+            /** Format: uuid */
+            device_id: string;
+            /** @enum {string} */
+            kind: "settings_result" | "command_ack" | "status";
+            /** @description `SettingsAck`, `CommandAck` of `DeviceStatus`, passend bij `kind`. */
+            body: components["schemas"]["SettingsAck"] | components["schemas"]["CommandAck"] | components["schemas"]["DeviceStatus"];
+            /** @description Tijdstip van het rapport, UTC, formaat 2026-11-30T09:16:05Z. */
+            ts: string;
+            /** @description Ed25519 met de apparaatsleutel, base64url */
+            signature: string;
+        };
+        TranscriptTurn: {
+            /** @enum {string} */
+            role: "gebruiker" | "assistent";
+            text: string;
+        };
+        TranscriptUpload: {
+            /** Format: date-time */
+            started_at: string;
+            /** @description seq van de bijbehorende gesprek_samenvatting */
+            summary_seq?: number;
+            turns: components["schemas"]["TranscriptTurn"][];
+        };
+        TranscriptSummary: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            client_id: string;
+            /** Format: uuid */
+            device_id: string;
+            conversation_id: string;
+            summary_seq?: number | null;
+            /** Format: date-time */
+            started_at: string;
+            /** Format: date-time */
+            received_at: string;
+            /**
+             * Format: date-time
+             * @description Wordt daarna verwijderd
+             */
+            expires_at: string;
+            /** @description Aantal beurten */
+            turns: number;
+        };
+        Transcript: components["schemas"]["TranscriptSummary"] & {
+            content: components["schemas"]["TranscriptTurn"][];
         };
         SettingsAck: {
             version: number;
@@ -2346,11 +2558,8 @@ export interface components {
             trends_model: components["schemas"]["AiModelChoice"];
             /** @enum {string} */
             reasoning_effort: "minimal" | "low" | "medium" | "high";
-            /**
-             * @description Staat altijd aan.
-             * @constant
-             */
-            zdr_only: true;
+            /** @description Alleen aanbieders zonder opslag (zero data retention). Standaard aan. */
+            zdr_only: boolean;
             monthly_budget_eur?: number | null;
             /** Format: date-time */
             updated_at?: string;
@@ -2365,6 +2574,24 @@ export interface components {
             /** @enum {string} */
             reasoning_effort?: "minimal" | "low" | "medium" | "high";
             monthly_budget_eur?: number | null;
+            /** @description Uitzetten betekent dat aanbieders gesprekken tijdelijk mogen bewaren; elke wijziging krijgt een eigen auditregel. */
+            zdr_only?: boolean;
+        };
+        AiBudgetStatus: {
+            /** @example 2026-11 */
+            month: string;
+            /** @description Alleen voor beheerders */
+            spent_eur?: number | null;
+            /** @description Alleen voor beheerders */
+            spent_usd?: number | null;
+            /** @description null = geen budget ingesteld. */
+            limit_eur: number | null;
+            exceeded: boolean;
+            usd_eur_rate: number;
+            /** @description Waarschuwing voor de web-app als het budget bereikt is */
+            message?: string;
+            paused_features: ("trends_vraag" | "trends_overzicht")[];
+            help_button?: string;
         };
         AiModel: {
             id: components["schemas"]["AiModelChoice"];
@@ -2394,6 +2621,18 @@ export interface components {
         };
     };
     responses: {
+        /**
+         * @description Het AI-maandbudget van de organisatie is bereikt (code `budget_bereikt`). Geldt alleen voor
+         *     de vraagbox en de weekoverzichten, nooit voor de hulpknop.
+         */
+        BudgetExceeded: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
         /** @description Ongeldig verzoek. */
         BadRequest: {
             headers: {
@@ -2497,7 +2736,13 @@ export interface components {
         To: string;
     };
     requestBodies: never;
-    headers: never;
+    headers: {
+        /**
+         * @description `overschreden` als het AI-maandbudget van de organisatie bereikt is. Alleen een waarschuwing:
+         *     het verzoek is gewoon uitgevoerd.
+         */
+        BudgetWarning: "overschreden";
+    };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
@@ -4111,6 +4356,26 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    unpairDevice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ontkoppeld. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
     getDeviceSettings: {
         parameters: {
             query?: {
@@ -4163,7 +4428,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SettingsAck"];
+                "application/json": components["schemas"]["DeviceReport"];
             };
         };
         responses: {
@@ -4174,8 +4439,10 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
         };
     };
     postDeviceEvents: {
@@ -4191,7 +4458,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Verwerkt; dubbele seq's worden genegeerd. */
+            /** @description Verwerkt; seq's die al eerder binnenkwamen worden genegeerd. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4430,7 +4697,10 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
         };
     };
     relaySettingsAck: {
@@ -4447,7 +4717,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SettingsAck"];
+                "application/json": components["schemas"]["DeviceReport"];
             };
         };
         responses: {
@@ -4458,7 +4728,11 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
         };
     };
     createRelayToken: {
@@ -4482,6 +4756,114 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RelayToken"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    uploadConversationTranscript: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id van het gesprek, door de slingbag gekozen. */
+                conversationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranscriptUpload"];
+            };
+        };
+        responses: {
+            /** @description Bestond al; het bestaande id. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                    };
+                };
+            };
+            /** @description Bewaard. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            422: components["responses"]["Validation"];
+        };
+    };
+    listClientTranscripts: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path: {
+                clientId: components["parameters"]["ClientId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Nieuwste gesprek eerst. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["TranscriptSummary"][];
+                        /** @description Staat delen nu aan voor deze cliënt? */
+                        transcripten_delen: boolean;
+                    };
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getTranscript: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path: {
+                transcriptId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description De transcriptie. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Transcript"];
                 };
             };
             403: components["responses"]["Forbidden"];
@@ -4632,7 +5014,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DeviceStatus"];
+                "application/json": components["schemas"]["DeviceReport"];
             };
         };
         responses: {
@@ -4643,7 +5025,11 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
         };
     };
     relayCommandAck: {
@@ -4660,7 +5046,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CommandAck"];
+                "application/json": components["schemas"]["DeviceReport"];
             };
         };
         responses: {
@@ -4671,7 +5057,11 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
         };
     };
     getTrendsOverview: {
@@ -4795,6 +5185,7 @@ export interface operations {
                     "application/json": components["schemas"]["Digest"];
                 };
             };
+            402: components["responses"]["BudgetExceeded"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["Validation"];
@@ -4885,6 +5276,7 @@ export interface operations {
                     "application/json": components["schemas"]["TrendQuestion"];
                 };
             };
+            402: components["responses"]["BudgetExceeded"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
@@ -4907,6 +5299,7 @@ export interface operations {
             /** @description Antwoord (stream of één JSON-object). */
             200: {
                 headers: {
+                    "X-Slingbag-Budget": components["headers"]["BudgetWarning"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -4949,6 +5342,7 @@ export interface operations {
             /** @description Herkende tekst. */
             200: {
                 headers: {
+                    "X-Slingbag-Budget": components["headers"]["BudgetWarning"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -4992,6 +5386,7 @@ export interface operations {
             /** @description 16-bit mono PCM op 24 kHz. */
             200: {
                 headers: {
+                    "X-Slingbag-Budget": components["headers"]["BudgetWarning"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -5019,6 +5414,7 @@ export interface operations {
             /** @description JSON-antwoord van het model (inhoud zoals prompts.parse_json verwacht). */
             200: {
                 headers: {
+                    "X-Slingbag-Budget": components["headers"]["BudgetWarning"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -5156,6 +5552,30 @@ export interface operations {
             };
             403: components["responses"]["Forbidden"];
             422: components["responses"]["Validation"];
+        };
+    };
+    getAiBudget: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stand van het budget. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiBudgetStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
         };
     };
 }

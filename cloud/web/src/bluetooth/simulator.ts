@@ -189,9 +189,20 @@ export class SimulatedSlingbag implements BleLink {
     this.notifyText(JSON.stringify(message));
   }
 
-  /** Stuurt een melding voor de cloud met een (nep)handtekening van het apparaat. */
+  /**
+   * Stuurt een melding voor de cloud als apparaatrapport (docs/protocol.md 7.4), zoals de Pi:
+   * {device_id, kind, body, ts, signature} met het bericht (inclusief "t") als body en een
+   * nephandtekening.
+   */
   report(message: Record<string, unknown>) {
-    const signed = { ...message, device_id: this.deviceId, signature: `sim-${String(message.t)}-${this.sentReports.length + 1}` };
+    const kind = message.t === "ack" ? "command_ack" : String(message.t);
+    const signed = {
+      device_id: this.deviceId,
+      kind,
+      body: message,
+      ts: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+      signature: `sim-${kind}-${this.sentReports.length + 1}`,
+    };
     const text = JSON.stringify(signed, null, 1);
     this.sentReports.push(text);
     this.notifyText(text);

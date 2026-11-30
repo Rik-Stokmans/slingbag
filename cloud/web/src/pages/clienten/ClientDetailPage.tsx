@@ -1,6 +1,5 @@
 // Eén cliënt met tabbladen: activiteiten, profielen, planning, instellingen en gesprekken.
 import { Link, useParams, useSearchParams } from "react-router";
-import { aanvulling } from "../../api/aanvullingen";
 import { useLoad } from "../../api/useApi";
 import { useAuth } from "../../auth/AuthContext";
 import { usePermissions } from "../../auth/permissions";
@@ -17,7 +16,7 @@ export function ClientDetailPage() {
   const { canEdit } = usePermissions();
   const [search, setSearch] = useSearchParams();
   const tab = search.get("tab") ?? "activiteiten";
-  const client = useLoad(() => aanvulling(api).GET("/v1/clients/{clientId}", { params: { path: { clientId } } }), [api, clientId]);
+  const client = useLoad(() => api.GET("/v1/clients/{clientId}", { params: { path: { clientId } } }), [api, clientId]);
   const locations = useLoad(() => api.GET("/v1/locations"), [api]);
 
   return (

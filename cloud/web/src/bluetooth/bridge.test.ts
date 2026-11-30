@@ -73,7 +73,11 @@ describe("brug: instellingen", () => {
     // De ondertekende melding van de slingbag gaat byte voor byte door, met handtekening en witruimte.
     const report = sim.sentReports.find((r) => r.includes('"settings_result"'))!;
     expect(acks[0]!.body).toBe(report);
-    expect(JSON.parse(acks[0]!.body)).toMatchObject({ t: "settings_result", version: 4, result: "toegepast", device_id: DEVICE });
+    expect(JSON.parse(acks[0]!.body)).toMatchObject({
+      device_id: DEVICE,
+      kind: "settings_result",
+      body: { t: "settings_result", version: 4, result: "toegepast" },
+    });
     expect(JSON.parse(acks[0]!.body).signature).toBeTruthy();
     bridge.stop();
   });
@@ -212,13 +216,32 @@ describe("brug: opdrachten en status", () => {
     // Precies de tekst van de slingbag, niet opnieuw opgebouwd.
     expect(acks[0]!.body).toBe(sim.sentReports.find((r) => r.includes('"ack"')));
     expect(JSON.parse(acks[0]!.body)).toMatchObject({
-      t: "ack",
-      cmd_id: "c0ffee00-1111-4222-8333-444455556666",
-      result: "ok",
-      message: "Uitgevoerd.",
       device_id: DEVICE,
+      kind: "command_ack",
+      body: { t: "ack", cmd_id: "c0ffee00-1111-4222-8333-444455556666", result: "ok", message: "Uitgevoerd." },
+      ts: expect.stringMatching(/Z$/),
       signature: expect.any(String),
     });
+  });
+
+  it("geeft een melding zonder handtekening niet door", async () => {
+    const sim = new SimulatedSlingbag({ deviceId: DEVICE });
+    const { api, callsTo } = fakeApi({
+      [`POST /v1/relay/devices/${DEVICE}/command-acks`]: () => new Response(null, { status: 204 }),
+      [`POST /v1/relay/devices/${DEVICE}/status`]: () => new Response(null, { status: 204 }),
+    });
+    const bridge = new Bridge(api, await connect(sim), DEVICE);
+    bridge.start();
+    // Zo antwoordt de Pi op een verzonnen opdrachttoken: wel een ack, maar zonder handtekening.
+    sim.notify({ t: "ack", cmd_id: "c0ffee00-1111-4222-8333-444455556666", result: "geweigerd", message: "Ongeldige handtekening." });
+    // En een rapport waarvan de soort niet bij de body past, telt ook niet als ondertekend.
+    sim.notify({ device_id: DEVICE, kind: "status", body: { t: "ack", cmd_id: "x", result: "ok" }, ts: "2026-11-30T09:20:05Z", signature: "sig" });
+    await tick();
+    await tick();
+    expect(callsTo(`POST /v1/relay/devices/${DEVICE}/command-acks`)).toHaveLength(0);
+    expect(callsTo(`POST /v1/relay/devices/${DEVICE}/status`)).toHaveLength(0);
+    expect(bridge.log.some((e) => e.text.includes("zonder handtekening"))).toBe(true);
+    bridge.stop();
   });
 
   it("kort een ondertekende melding niet in en herschrijft niets", async () => {
@@ -282,7 +305,11 @@ describe("brug: opdrachten en status", () => {
     // De laatste stand gaat mee, precies zoals de slingbag hem ondertekende (inclusief het veld t).
     expect(posted[0]!.body).toBe(sim.sentReports[0]);
     expect(posted[1]!.body).toBe(sim.sentReports[2]);
-    expect(JSON.parse(posted[1]!.body)).toMatchObject({ t: "status", volume: 20, settings_version: 0, device_id: DEVICE });
+    expect(JSON.parse(posted[1]!.body)).toMatchObject({
+      device_id: DEVICE,
+      kind: "status",
+      body: { t: "status", volume: 20, settings_version: 0 },
+    });
     bridge.stop();
   });
 });

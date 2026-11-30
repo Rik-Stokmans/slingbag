@@ -102,7 +102,7 @@ describe("AI-instellingen van de organisatie", () => {
     const section = (await screen.findByRole("heading", { name: "AI voor de hulpknop" })).closest("section")!;
     const s = within(section);
     expect(await s.findByText("Alleen aanbieders zonder dataopslag (ZDR)")).toBeInTheDocument();
-    expect(s.getByText("Altijd aan")).toBeInTheDocument();
+    expect(s.getByText("Aan")).toBeInTheDocument();
     expect(s.getByText("€ 25,00")).toBeInTheDocument();
     expect(s.getByText("30 dagen")).toBeInTheDocument();
     expect(await s.findByText(/Deze maand uitgegeven: € 6,12 van € 25,00/)).toBeInTheDocument();
@@ -117,8 +117,27 @@ describe("AI-instellingen van de organisatie", () => {
     await user.type(days, "14");
     await user.click(s.getByRole("button", { name: "Opslaan" }));
     expect(await s.findByText("AI-instellingen opgeslagen.")).toBeInTheDocument();
-    expect(db.aiSettings).toMatchObject({ monthly_budget_eur: 40, transcript_bewaartermijn_dagen: 14, zdr_only: true });
+    expect(db.aiSettings).toMatchObject({ monthly_budget_eur: 40, zdr_only: true });
+    // De bewaartermijn hoort bij de organisatie (PATCH /v1/org), met een auditregel.
+    expect(db.org.transcript_bewaartermijn_dagen).toBe(14);
+    expect(db.audit.find((a) => a.action === "org.updated")?.details).toMatchObject({ transcript_bewaartermijn_dagen: [30, 14] });
     expect(s.getByText("14 dagen")).toBeInTheDocument();
+  });
+
+  it("ZDR uitzetten kan alleen bewust en krijgt een eigen auditregel", async () => {
+    const user = userEvent.setup();
+    renderApp("/organisatie", "admin");
+    await user.click(await screen.findByRole("button", { name: "AI-instellingen wijzigen" }));
+    const zdr = screen.getByRole("checkbox", { name: "Alleen aanbieders zonder dataopslag (ZDR)" });
+    expect(zdr).toBeChecked();
+    await user.click(zdr);
+    expect(screen.getByRole("note")).toHaveTextContent(/tijdelijk bewaren/);
+    await user.click(screen.getByRole("button", { name: "Opslaan" }));
+    expect(await screen.findByText("AI-instellingen opgeslagen.")).toBeInTheDocument();
+    expect(db.aiSettings.zdr_only).toBe(false);
+    expect(db.audit.filter((a) => a.action === "ai.zdr_only.uit")).toHaveLength(1);
+    // De bewaartermijn bleef gelijk, dus geen wijziging van de organisatie.
+    expect(db.audit.some((a) => a.action === "org.updated")).toBe(false);
   });
 
   it("haalt de budgetmelding weg zodra de beheerder het budget verhoogt", async () => {
@@ -181,14 +200,15 @@ describe("Transcripten", () => {
 
     const list = await screen.findByRole("list", { name: "Gedeelde transcripten" });
     expect(within(list).getAllByRole("listitem")).toHaveLength(2);
-    expect(db.audit.filter((a) => a.action === "transcript.gelezen")).toHaveLength(0);
+    expect(db.audit.filter((a) => a.action === "transcript.viewed")).toHaveLength(0);
+    expect(db.audit.filter((a) => a.action === "transcript.listed")).toHaveLength(1);
 
     await user.click(within(list).getAllByRole("button", { name: "Transcript openen" })[1]!);
     const transcript = await screen.findByRole("list", { name: /^Transcript van/ });
     expect(within(transcript).getByText("Welke dag is het vandaag?")).toBeInTheDocument();
     expect(within(transcript).getAllByText("Cliënt:")).toHaveLength(2);
-    expect(db.audit.filter((a) => a.action === "transcript.gelezen")).toHaveLength(1);
-    expect(db.audit[0]).toMatchObject({ action: "transcript.gelezen", actor_user_id: ids.userAnna, entity_id: db.transcripts[0]!.id });
+    expect(db.audit.filter((a) => a.action === "transcript.viewed")).toHaveLength(1);
+    expect(db.audit[0]).toMatchObject({ action: "transcript.viewed", actor_user_id: ids.userAnna, entity_id: db.transcripts[0]!.id });
   });
 
   it("alleen lezen ziet geen instelling en geen transcripten", async () => {
@@ -265,9 +285,14 @@ describe("Bluetooth-brug per rol", () => {
     await user.click(within(panel).getByRole("button", { name: "+ Harder" }));
     await waitFor(() => expect(bodies).toHaveLength(1));
     const ack = JSON.parse(bodies[0]!);
-    expect(ack).toMatchObject({ t: "ack", result: "ok", device_id: ids.deviceRiet, signature: expect.stringMatching(/^sim-ack-/) });
+    expect(ack).toMatchObject({
+      device_id: ids.deviceRiet,
+      kind: "command_ack",
+      body: { t: "ack", result: "ok" },
+      signature: expect.stringMatching(/^sim-command_ack-/),
+    });
     // De nagebootste slingbag stuurt met witruimte; de telefoon stuurt diezelfde tekst door.
-    expect(bodies[0]).toContain('\n "t": "ack"');
+    expect(bodies[0]).toContain('\n  "t": "ack"');
     await waitFor(() => expect(db.clients.find((c) => c.id === ids.clientRiet)?.volume).toBe(80));
   });
 });

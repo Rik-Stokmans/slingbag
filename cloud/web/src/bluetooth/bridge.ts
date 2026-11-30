@@ -81,8 +81,8 @@ export class Bridge {
   /** Begint met doorgeven van notifies (status, ack, settings_result) naar de cloud. */
   start() {
     if (this.offNotify) return;
-    this.offNotify = this.conn.onNotification((message, raw) => {
-      void this.forward(message, raw);
+    this.offNotify = this.conn.onNotification((message, raw, signed) => {
+      void this.forward(message, raw, signed);
     });
     this.note("info", "Brug actief: meldingen van de slingbag gaan naar de cloud.");
   }
@@ -111,17 +111,22 @@ export class Bridge {
 
   /**
    * Geeft een melding van de slingbag door aan de cloud. De body is precies de tekst die de slingbag
-   * stuurde (met zijn handtekening); de cloud controleert die. Niets inkorten of herschrijven.
+   * stuurde: een ondertekend apparaatrapport; de cloud controleert de handtekening. Niets inkorten of
+   * herschrijven. Een melding zonder handtekening (bijvoorbeeld op een verzonnen opdracht) gaat niet door.
    */
-  private async forward(message: Notification, raw: string) {
+  private async forward(message: Notification, raw: string, signed: boolean) {
     try {
+      if ((message.t === "status" || message.t === "ack" || message.t === "settings_result") && !signed) {
+        if (message.t !== "status") this.note("fout", "De slingbag stuurde een melding zonder handtekening; die is niet doorgegeven.");
+        return;
+      }
       if (message.t === "status") {
         if (!this.forwardStatus) return;
         this.queueStatus(raw);
       } else if (message.t === "ack") {
         const { error } = await this.api.POST("/v1/relay/devices/{deviceId}/command-acks", {
           ...this.params(),
-          body: message as unknown as Schemas["CommandAck"],
+          body: JSON.parse(raw) as Schemas["DeviceReport"],
           bodySerializer: () => raw, // ongewijzigd doorgeven
         });
         if (error) throw new BridgeError(errorMessage(error));
@@ -129,7 +134,7 @@ export class Bridge {
       } else if (message.t === "settings_result") {
         const { error } = await this.api.POST("/v1/relay/devices/{deviceId}/settings-ack", {
           ...this.params(),
-          body: message as unknown as Schemas["SettingsAck"],
+          body: JSON.parse(raw) as Schemas["DeviceReport"],
           bodySerializer: () => raw, // ongewijzigd doorgeven
         });
         if (error) throw new BridgeError(errorMessage(error));
@@ -165,7 +170,7 @@ export class Bridge {
     this.lastStatusSent = this.now();
     const { error } = await this.api.POST("/v1/relay/devices/{deviceId}/status", {
       ...this.params(),
-      body: JSON.parse(raw) as Schemas["DeviceStatus"],
+      body: JSON.parse(raw) as Schemas["DeviceReport"],
       bodySerializer: () => raw, // ongewijzigd doorgeven
     });
     if (error) this.note("fout", `Status doorgeven mislukt: ${errorMessage(error)}`);

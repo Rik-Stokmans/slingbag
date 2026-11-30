@@ -12,13 +12,14 @@ import {
   nextMsgId,
 } from "./framing";
 import type { BleLink } from "./link";
-import { maxBytesFor, type CharacteristicName, type DeviceInfo, type Notification } from "./protocol";
+import { isSignedReport, maxBytesFor, type CharacteristicName, type DeviceInfo, type Notification } from "./protocol";
 
 /**
- * Luistert naar notifies. `raw` is de tekst precies zoals de slingbag hem stuurde: meldingen voor de
- * cloud zijn door het apparaat ondertekend en moeten byte voor byte worden doorgegeven.
+ * Luistert naar notifies. `message` is de melding zelf (bij een ondertekend rapport de body). `raw` is
+ * de tekst precies zoals de slingbag hem stuurde en `signed` zegt of dat een ondertekend apparaatrapport
+ * is (docs/protocol.md 7.4): alleen dat mag de telefoon, byte voor byte, aan de cloud doorgeven.
  */
-export type NotificationListener = (message: Notification, raw: string) => void;
+export type NotificationListener = (message: Notification, raw: string, signed: boolean) => void;
 
 export interface ConnectionOptions {
   /** Begin-msg_id; standaard willekeurig zodat een nieuwe verbinding niet met een oud bericht botst. */
@@ -110,9 +111,11 @@ export class SlingbagConnection {
       const result = this.statusAssembler.push(value);
       if (result.kind !== "compleet") return;
       const raw = decodeText(result.data);
-      const message = JSON.parse(raw) as Notification;
+      const parsed = JSON.parse(raw) as unknown;
+      const signed = isSignedReport(parsed);
+      const message = (signed ? parsed.body : parsed) as Notification;
       if (!message || typeof message !== "object" || typeof message.t !== "string") return;
-      for (const listener of [...this.listeners]) listener(message, raw);
+      for (const listener of [...this.listeners]) listener(message, raw, signed);
     } catch (err) {
       this.notifyErrors.push(err instanceof Error ? err.message : String(err));
     }

@@ -1,7 +1,7 @@
 // Vraagbox: vragen in gewone taal over het gebruik van de hulpknop. Het model gebruikt alleen vaste
 // telfuncties van de eigen organisatie; de app toont welke cijfers zijn gebruikt.
 import { useState, type FormEvent } from "react";
-import { budgetTexts, isBudgetOp, useAiBudget } from "../../api/budget";
+import { budgetTexts, isBudgetOp, isPaused, useAiBudget } from "../../api/budget";
 import type { Schemas } from "../../api/client";
 import { unwrap, useAction, useLoad } from "../../api/useApi";
 import { useAuth } from "../../auth/AuthContext";
@@ -27,7 +27,7 @@ export function QuestionBox({ clientId, clientName }: { clientId: string | null;
   // Budget op: vooraf bekend uit de budgetstatus, of gemeld door de API (402) bij het stellen van een vraag.
   const budget = useAiBudget();
   const [budgetOp, setBudgetOp] = useState(false);
-  const blocked = budgetOp || Boolean(budget.data?.blocked.includes("vraagbox"));
+  const blocked = budgetOp || isPaused(budget.data, "trends_vraag");
 
   const items = (history.data?.items ?? []).filter((q) => (clientId ? q.client_id === clientId : !q.client_id));
 

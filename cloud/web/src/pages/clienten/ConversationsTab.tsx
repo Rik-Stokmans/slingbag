@@ -1,7 +1,6 @@
 // Samenvattingen van hulpknopgesprekken, en voor beheerders en begeleiders de gedeelde transcripten
 // (alleen als een beheerder dat voor deze cliënt heeft aangezet).
 import { useState } from "react";
-import type { ClientMetAanvulling } from "../../api/aanvullingen";
 import type { Schemas } from "../../api/client";
 import { unwrap, useLoad } from "../../api/useApi";
 import { useAuth } from "../../auth/AuthContext";
@@ -10,8 +9,8 @@ import { categoryLabels, formatDateTime, formatDuration, outcomeLabels } from ".
 import { TranscriptsSection } from "./TranscriptsSection";
 
 interface Props {
-  client: ClientMetAanvulling;
-  onClientChange: (client: ClientMetAanvulling) => void;
+  client: Schemas["Client"];
+  onClientChange: (client: Schemas["Client"]) => void;
 }
 
 export function ConversationsTab({ client, onClientChange }: Props) {

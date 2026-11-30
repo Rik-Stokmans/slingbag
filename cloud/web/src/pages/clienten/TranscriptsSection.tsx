@@ -2,19 +2,21 @@
 // Alleen beheerders en begeleiders zien dit onderdeel; elke keer dat iemand een transcript opent, legt de
 // API dat vast in het auditlog. Transcripten gaan nooit naar de AI-weekoverzichten of de vraagbox.
 import { useState } from "react";
-import { aanvulling, DEFAULT_TRANSCRIPT_DAYS, type ClientMetAanvulling, type Transcript } from "../../api/aanvullingen";
+import type { Schemas } from "../../api/client";
 import { unwrap, useAction, useLoad } from "../../api/useApi";
 import { useAuth } from "../../auth/AuthContext";
 import { usePermissions } from "../../auth/permissions";
 import { ActionFeedback, LoadGate, Section } from "../../components/ui";
 import { formatDate, formatDateTime } from "../../lib/format";
 
+type Transcript = Schemas["Transcript"];
+
 interface Props {
-  client: ClientMetAanvulling;
-  onClientChange: (client: ClientMetAanvulling) => void;
+  client: Schemas["Client"];
+  onClientChange: (client: Schemas["Client"]) => void;
 }
 
-const speakerLabels: Record<Transcript["lines"][number]["speaker"], string> = { client: "Cliënt", slingbag: "Slingbag" };
+const roleLabels: Record<Schemas["TranscriptTurn"]["role"], string> = { gebruiker: "Cliënt", assistent: "Slingbag" };
 
 export function TranscriptsSection({ client, onClientChange }: Props) {
   const { canEdit, isAdmin } = usePermissions();
@@ -38,8 +40,9 @@ export function TranscriptsSection({ client, onClientChange }: Props) {
 
 function Explanation({ clientName }: { clientName: string }) {
   const { api } = useAuth();
-  const settings = useLoad(() => aanvulling(api).GET("/v1/ai/settings"), [api]);
-  const days = settings.data?.transcript_bewaartermijn_dagen ?? DEFAULT_TRANSCRIPT_DAYS;
+  // De bewaartermijn is een instelling van de organisatie (standaard 30 dagen).
+  const org = useLoad(() => api.GET("/v1/org"), [api]);
+  const days = org.data?.transcript_bewaartermijn_dagen;
   return (
     <div className="stack small">
       <p>
@@ -48,7 +51,9 @@ function Explanation({ clientName }: { clientName: string }) {
       </p>
       <ul>
         <li>Standaard staat dit uit. Alleen een beheerder zet het per cliënt aan of uit, en dat wordt vastgelegd in het auditlog.</li>
-        <li>Transcripten worden na {days} dagen automatisch verwijderd.</li>
+        <li>
+          {days ? `Transcripten worden na ${days} dagen automatisch verwijderd.` : "Transcripten worden na de bewaartermijn van de organisatie automatisch verwijderd."}
+        </li>
         <li>Alleen beheerders en begeleiders kunnen transcripten lezen. Elke keer dat iemand een transcript opent, staat in het auditlog.</li>
         <li>Transcripten worden nooit gebruikt voor de AI-weekoverzichten of de vraagbox.</li>
       </ul>
@@ -67,7 +72,7 @@ function SharingSwitch({ client, onClientChange }: Props) {
     const updated = await action.run(
       () =>
         unwrap(
-          aanvulling(api).PATCH("/v1/clients/{clientId}", {
+          api.PATCH("/v1/clients/{clientId}", {
             params: { path: { clientId: client.id } },
             body: { transcripten_delen: next },
           }),
@@ -115,7 +120,7 @@ function SharingSwitch({ client, onClientChange }: Props) {
 function TranscriptViewer({ clientId }: { clientId: string }) {
   const { api } = useAuth();
   const list = useLoad(
-    () => aanvulling(api).GET("/v1/clients/{clientId}/transcripts", { params: { path: { clientId }, query: { limit: 20 } } }),
+    () => api.GET("/v1/clients/{clientId}/transcripts", { params: { path: { clientId }, query: { limit: 20 } } }),
     [api, clientId],
   );
   const open = useAction();
@@ -123,7 +128,7 @@ function TranscriptViewer({ clientId }: { clientId: string }) {
 
   async function read(transcriptId: string) {
     const transcript = await open.run(() =>
-      unwrap(aanvulling(api).GET("/v1/clients/{clientId}/transcripts/{transcriptId}", { params: { path: { clientId, transcriptId } } })),
+      unwrap(api.GET("/v1/transcripts/{transcriptId}", { params: { path: { transcriptId } } })),
     );
     if (transcript) setCurrent(transcript);
   }
@@ -167,10 +172,10 @@ function TranscriptViewer({ clientId }: { clientId: string }) {
             </button>
           </div>
           <ol className="chat" aria-label={`Transcript van ${formatDateTime(current.started_at)}`}>
-            {current.lines.map((line, i) => (
+            {current.content.map((line, i) => (
               <li key={i}>
-                <p className={line.speaker === "client" ? "chat-question" : "chat-answer"}>
-                  <strong>{speakerLabels[line.speaker]}: </strong>
+                <p className={line.role === "gebruiker" ? "chat-question" : "chat-answer"}>
+                  <strong>{roleLabels[line.role]}: </strong>
                   {line.text}
                 </p>
               </li>

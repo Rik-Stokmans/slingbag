@@ -2,8 +2,22 @@
 // automatische weekoverzichten; de hulpknop op de slingbag werkt altijd door.
 import { useEffect } from "react";
 import { useAuth } from "../auth/AuthContext";
-import { aanvulling, BUDGET_OP_STATUS, type AiBudgetStatus } from "./aanvullingen";
+import type { Schemas } from "./client";
 import { ApiCallError, useLoad, type LoadState } from "./useApi";
+
+/** GET /v1/ai/budget. Alleen beheerders krijgen de bedragen (spent_eur en spent_usd). */
+export type AiBudgetStatus = Schemas["AiBudgetStatus"];
+
+/** Onderdelen die stoppen als het maandbudget op is. De hulpknop staat hier bewust nooit tussen. */
+export type AiBudgetFeature = AiBudgetStatus["paused_features"][number];
+
+/** HTTP-status waarmee de API meldt dat het AI-budget van de maand op is (code budget_bereikt). */
+export const BUDGET_OP_STATUS = 402;
+
+/** Staat dit onderdeel stil omdat het budget op is? */
+export function isPaused(status: AiBudgetStatus | undefined, feature: AiBudgetFeature): boolean {
+  return Boolean(status?.paused_features.includes(feature));
+}
 
 const BUDGET_CHANGED = "slingbag:ai-budget-gewijzigd";
 
@@ -19,7 +33,7 @@ export function notifyBudgetChanged() {
 export function useAiBudget(enabled = true): LoadState<AiBudgetStatus | undefined> {
   const { api } = useAuth();
   const state = useLoad<AiBudgetStatus | undefined>(
-    () => (enabled ? aanvulling(api).GET("/v1/ai/budget") : Promise.resolve({ data: undefined })),
+    () => (enabled ? api.GET("/v1/ai/budget") : Promise.resolve({ data: undefined })),
     [api, enabled],
   );
   const reload = state.reload;

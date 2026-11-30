@@ -1,8 +1,8 @@
 // AI-instellingen van de organisatie (modellen per taak, zonder dataopslag, budget, bewaartermijn van
-// transcripten) en het gebruik van de afgelopen 30 dagen.
+// transcripten) en het gebruik van de afgelopen 30 dagen. De bewaartermijn hoort bij de organisatie
+// (PATCH /v1/org); de rest bij de AI-instellingen (PUT /v1/ai/settings).
 import { useState, type FormEvent } from "react";
-import { aanvulling, DEFAULT_TRANSCRIPT_DAYS, type AiBudgetStatus, type AiSettingsInputMetAanvulling } from "../../api/aanvullingen";
-import { notifyBudgetChanged, useAiBudget } from "../../api/budget";
+import { notifyBudgetChanged, useAiBudget, type AiBudgetStatus } from "../../api/budget";
 import type { Schemas } from "../../api/client";
 import { unwrap, useAction, useLoad } from "../../api/useApi";
 import { useAuth } from "../../auth/AuthContext";
@@ -11,6 +11,9 @@ import { ActionFeedback, Field, LoadGate, Section } from "../../components/ui";
 import { formatNumber } from "../../lib/format";
 
 type Task = Schemas["AiModel"]["tasks"][number];
+
+/** Concept in het formulier: de AI-instellingen plus de bewaartermijn van de organisatie. */
+type Draft = Schemas["AiSettingsInput"] & { transcript_bewaartermijn_dagen: number };
 
 const modelFields: { key: keyof Schemas["AiSettingsInput"]; task: Task; label: string }[] = [
   { key: "chat_model", task: "gesprek", label: "Gesprek (hulpknop)" },
@@ -32,7 +35,8 @@ const usageLabels: Record<string, string> = {
 export function AiSettingsSection() {
   const { api } = useAuth();
   const { isAdmin } = usePermissions();
-  const settings = useLoad(() => aanvulling(api).GET("/v1/ai/settings"), [api]);
+  const settings = useLoad(() => api.GET("/v1/ai/settings"), [api]);
+  const org = useLoad(() => api.GET("/v1/org"), [api]);
   const budget = useAiBudget(isAdmin);
   const models = useLoad(() => api.GET("/v1/ai/models"), [api]);
   const usage = useLoad(
@@ -43,12 +47,21 @@ export function AiSettingsSection() {
     [api],
   );
   const action = useAction();
-  const [draft, setDraft] = useState<AiSettingsInputMetAanvulling | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const retention = org.data?.transcript_bewaartermijn_dagen;
 
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!draft) return;
-    const saved = await action.run(() => unwrap(aanvulling(api).PUT("/v1/ai/settings", { body: draft })), "AI-instellingen opgeslagen.");
+    const { transcript_bewaartermijn_dagen: days, ...body } = draft;
+    const saved = await action.run(async () => {
+      const result = await unwrap(api.PUT("/v1/ai/settings", { body }));
+      if (days !== retention) {
+        const updated = await unwrap(api.PATCH("/v1/org", { body: { transcript_bewaartermijn_dagen: days } }));
+        org.setData(updated);
+      }
+      return result;
+    }, "AI-instellingen opgeslagen.");
     if (saved) {
       settings.setData(saved);
       setDraft(null);
@@ -135,12 +148,26 @@ export function AiSettingsSection() {
                       min={1}
                       max={90}
                       step={1}
-                      value={draft.transcript_bewaartermijn_dagen ?? DEFAULT_TRANSCRIPT_DAYS}
+                      value={draft.transcript_bewaartermijn_dagen}
                       onChange={(e) => setDraft({ ...draft, transcript_bewaartermijn_dagen: Number(e.target.value) })}
                     />
                   )}
                 </Field>
               </div>
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  checked={draft.zdr_only ?? true}
+                  onChange={(e) => setDraft({ ...draft, zdr_only: e.target.checked })}
+                />
+                Alleen aanbieders zonder dataopslag (ZDR)
+              </label>
+              {draft.zdr_only === false && (
+                <p className="warning small" role="note">
+                  Zonder deze instelling mogen aanbieders gesprekken van de hulpknop tijdelijk bewaren. Aanbieders die
+                  gesprekken gebruiken om te trainen blijven uitgesloten. Deze wijziging komt apart in het auditlog.
+                </p>
+              )}
               <div className="actions">
                 <button type="submit" disabled={action.busy}>
                   Opslaan
@@ -161,7 +188,7 @@ export function AiSettingsSection() {
                 ))}
                 <div className="fact">
                   <dt>Alleen aanbieders zonder dataopslag (ZDR)</dt>
-                  <dd>{data.zdr_only ? "Altijd aan" : "Uit"}</dd>
+                  <dd>{data.zdr_only ? "Aan" : "Uit: aanbieders mogen gesprekken tijdelijk bewaren"}</dd>
                 </div>
                 <div className="fact">
                   <dt>Maandbudget</dt>
@@ -169,7 +196,7 @@ export function AiSettingsSection() {
                 </div>
                 <div className="fact">
                   <dt>Bewaartermijn transcripten</dt>
-                  <dd>{data.transcript_bewaartermijn_dagen ?? DEFAULT_TRANSCRIPT_DAYS} dagen</dd>
+                  <dd>{retention == null ? "—" : `${retention} dagen`}</dd>
                 </div>
               </dl>
               {isAdmin && (
@@ -185,7 +212,8 @@ export function AiSettingsSection() {
                       trends_model: data.trends_model,
                       reasoning_effort: data.reasoning_effort,
                       monthly_budget_eur: data.monthly_budget_eur ?? null,
-                      transcript_bewaartermijn_dagen: data.transcript_bewaartermijn_dagen ?? DEFAULT_TRANSCRIPT_DAYS,
+                      zdr_only: data.zdr_only,
+                      transcript_bewaartermijn_dagen: retention ?? 30,
                     })
                   }
                 >
@@ -243,12 +271,13 @@ export function AiSettingsSection() {
 }
 
 function BudgetStatus({ status }: { status: AiBudgetStatus }) {
-  if (status.monthly_budget_eur == null) {
-    return <p className="small">Deze maand uitgegeven: € {formatNumber(status.spent_eur, 2)}. Er is geen maandbudget ingesteld.</p>;
+  const spent = status.spent_eur ?? 0;
+  if (status.limit_eur == null) {
+    return <p className="small">Deze maand uitgegeven: € {formatNumber(spent, 2)}. Er is geen maandbudget ingesteld.</p>;
   }
   return (
     <p className={status.exceeded ? "warning" : "small"} role={status.exceeded ? "status" : undefined}>
-      Deze maand uitgegeven: € {formatNumber(status.spent_eur, 2)} van € {formatNumber(status.monthly_budget_eur, 2)}.
+      Deze maand uitgegeven: € {formatNumber(spent, 2)} van € {formatNumber(status.limit_eur, 2)}.
       {status.exceeded && " Het budget is op: de vraagbox en de automatische weekoverzichten staan stil. De hulpknop werkt door."}
     </p>
   );

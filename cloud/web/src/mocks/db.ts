@@ -1,6 +1,5 @@
 // In-memory gegevens voor de nep-API (demomodus en tests). Alles is verzonnen voorbeelddata van een
 // fictieve organisatie; er gaat niets naar een server.
-import type { AiSettingsMetAanvulling, ClientMetAanvulling, Transcript } from "../api/aanvullingen";
 import type { Schemas } from "../api/client";
 
 type S = Schemas;
@@ -43,7 +42,7 @@ export interface MockDb {
   staff: S["StaffMember"][];
   templates: S["Template"][];
   versions: S["TemplateVersion"][];
-  clients: ClientMetAanvulling[];
+  clients: S["Client"][];
   activities: (Omit<S["ClientActivity"], "content" | "latest_version" | "update_available" | "template_title">)[];
   profiles: S["Profile"][];
   schedules: S["Schedule"][];
@@ -55,11 +54,11 @@ export interface MockDb {
   pairingCodes: S["PairingCode"][];
   digests: S["Digest"][];
   questions: S["TrendQuestion"][];
-  aiSettings: AiSettingsMetAanvulling;
+  aiSettings: S["AiSettings"];
   /** AI-kosten van deze kalendermaand in euro (voor de budgetstatus). */
   aiSpentEur: number;
   /** Gedeelde transcripten (alleen van cliënten met transcripten delen aan). */
-  transcripts: Transcript[];
+  transcripts: S["Transcript"][];
   audit: S["AuditEntry"][];
 }
 
@@ -140,8 +139,8 @@ function client(
   location: string,
   activeProfile: string,
   devices: string[],
-  extra: Partial<ClientMetAanvulling> = {},
-): ClientMetAanvulling {
+  extra: Partial<S["Client"]> = {},
+): S["Client"] {
   return {
     id: idValue,
     code,
@@ -285,7 +284,7 @@ function seedEvents(deviceId: string, clientId: string, seed: number, intensity:
 export function createSeed(): MockDb {
   const created = iso(daysAgo(120));
   const db: MockDb = {
-    org: { id: ids.org, name: "Zorggroep De Linde (demo)", slug: "demo-zorg", created_at: created },
+    org: { id: ids.org, name: "Zorggroep De Linde (demo)", slug: "demo-zorg", created_at: created, transcript_bewaartermijn_dagen: 30 },
     locations: [
       { id: ids.locLinde, name: "De Linde, Eindhoven", address: "Lindelaan 12, Eindhoven", created_at: created, archived_at: null },
       { id: ids.locVeldhoven, name: "Wijkteam Veldhoven", address: null, created_at: created, archived_at: null },
@@ -329,7 +328,6 @@ export function createSeed(): MockDb {
       reasoning_effort: "low",
       zdr_only: true,
       monthly_budget_eur: 25,
-      transcript_bewaartermijn_dagen: 30,
       updated_at: created,
     },
     aiSpentEur: 6.12,
@@ -401,30 +399,34 @@ export function createSeed(): MockDb {
   db.transcripts.push(
     {
       id: id(90),
+      conversation_id: "demo-gesprek-1",
+      summary_seq: null,
       client_id: ids.clientHenk,
       device_id: ids.deviceHenk,
       started_at: iso(new Date(Date.now() - 2 * 86_400_000 - 3 * 3600_000)),
-      ended_at: iso(new Date(Date.now() - 2 * 86_400_000 - 3 * 3600_000 + 95_000)),
+      received_at: iso(new Date(Date.now() - 2 * 86_400_000 - 3 * 3600_000 + 95_000)),
       turns: 4,
       expires_at: iso(new Date(Date.now() + 28 * 86_400_000)),
-      lines: [
-        { speaker: "client", text: "Welke dag is het vandaag?" },
-        { speaker: "slingbag", text: "Het is vandaag zaterdag. Vanmiddag komt je dochter langs." },
-        { speaker: "client", text: "O ja, wat fijn. Hoe laat?" },
-        { speaker: "slingbag", text: "Rond drie uur. Zullen we eerst samen koffie zetten?" },
+      content: [
+        { role: "gebruiker", text: "Welke dag is het vandaag?" },
+        { role: "assistent", text: "Het is vandaag zaterdag. Vanmiddag komt je dochter langs." },
+        { role: "gebruiker", text: "O ja, wat fijn. Hoe laat?" },
+        { role: "assistent", text: "Rond drie uur. Zullen we eerst samen koffie zetten?" },
       ],
     },
     {
       id: id(91),
+      conversation_id: "demo-gesprek-2",
+      summary_seq: null,
       client_id: ids.clientHenk,
       device_id: ids.deviceHenk,
       started_at: iso(new Date(Date.now() - 1 * 86_400_000 - 5 * 3600_000)),
-      ended_at: iso(new Date(Date.now() - 1 * 86_400_000 - 5 * 3600_000 + 40_000)),
+      received_at: iso(new Date(Date.now() - 1 * 86_400_000 - 5 * 3600_000 + 40_000)),
       turns: 2,
       expires_at: iso(new Date(Date.now() + 29 * 86_400_000)),
-      lines: [
-        { speaker: "client", text: "Waar ligt mijn bril?" },
-        { speaker: "slingbag", text: "Ik weet niet waar je bril ligt. Kijk eens op de tafel naast je stoel; daar ligt hij vaak." },
+      content: [
+        { role: "gebruiker", text: "Waar ligt mijn bril?" },
+        { role: "assistent", text: "Ik weet niet waar je bril ligt. Kijk eens op de tafel naast je stoel; daar ligt hij vaak." },
       ],
     },
   );

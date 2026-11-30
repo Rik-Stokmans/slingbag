@@ -68,9 +68,9 @@ function BudgetBanner() {
     <div className="warning budget-banner" role="status" aria-label="AI-budget op">
       <p>
         <strong>Het AI-budget van deze maand is op.</strong>{" "}
-        {status.monthly_budget_eur != null && (
+        {status.limit_eur != null && status.spent_eur != null && (
           <>
-            Uitgegeven: € {formatNumber(status.spent_eur, 2)} van € {formatNumber(status.monthly_budget_eur, 2)}.{" "}
+            Uitgegeven: € {formatNumber(status.spent_eur, 2)} van € {formatNumber(status.limit_eur, 2)}.{" "}
           </>
         )}
         De vraagbox bij Trends en de automatische weekoverzichten staan stil tot de nieuwe maand begint of je het budget
