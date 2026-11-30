@@ -1,0 +1,542 @@
+# Syncprotocol slingbag ↔ cloud
+
+Versie 1 · november 2026 · status: ontwerp, door de cloud-basis vastgelegd en met testvectoren onderbouwd
+
+Dit document beschrijft hoe een slingbag (Raspberry Pi) en het cloudplatform gegevens uitwisselen. Het protocol is **onafhankelijk van het transport**: dezelfde JSON-berichten gaan rechtstreeks over HTTPS en WebSocket, of worden door de web-app op de telefoon via Bluetooth LE doorgegeven. De telefoon is daarbij alleen een doorgeefluik: alles wat ertoe doet is ondertekend, door de cloud of door het apparaat.
+
+| Onderdeel | Paragraaf | Go | Testvector |
+|---|---|---|---|
+| Canonieke JSON en ondertekenen | [2](#2-canonieke-json-en-ondertekenen) | `internal/signing` | `canonical_json` |
+| Koppelen | [3](#3-koppelen) | `internal/devices` | `pairing_claim` |
+| Apparaat-authenticatie | [4](#4-apparaat-authenticatie) | `internal/devices` | `device_challenge`, `device_token` |
+| Instellingenpakket | [5](#5-instellingenpakket) | `internal/sync` | `settings_package` |
+| Gebeurtenissen | [6](#6-gebeurtenissen) | `internal/sync` | `event_batch` |
+| Live-opdrachten en status | [7](#7-live-opdrachten-en-status) | `internal/live` | `command_token` |
+| Bluetooth LE | [8](#8-bluetooth-le) | Pi + web-app | `relay_token` |
+
+De REST-routes staan in `cloud/api/openapi.yaml`. De testvectoren in `docs/protocol-testvectors.json` maakt `cloud/api/cmd/testvectors` (`make testvectors`). Go en Python moeten allebei precies deze bytes en handtekeningen opleveren.
+
+## 1. Uitgangspunten
+
+- **De Pi blijft zelfstandig werken.** Zonder internet blijven planning, activiteiten en het lokale logboek gewoon draaien. Synchroniseren gebeurt zodra er weer verbinding is, rechtstreeks of via de telefoon.
+- **Thuiswifi is de hoofdroute.** De Pi praat zelf met de cloud (HTTPS, WebSocket). De telefoon als Bluetooth-brug is een tweede route, bijvoorbeeld als de wifi hapert of tijdens de eerste installatie.
+- **Integriteit door handtekeningen, niet door het transport.** Instellingen, opdrachten en relaytokens ondertekent de cloud; koppelverzoeken en doorgegeven gebeurtenissen ondertekent het apparaat. Alle handtekeningen zijn Ed25519.
+- **Privacy.** Er gaan geen transcripties, geluidsopnames of herinneringen naar de cloud om te bewaren. Per hulpknopgesprek gaat alleen een gestructureerde samenvatting mee ([6.4](#64-gesprekssamenvatting)). De AI-gateway van de cloud geeft gespreksinhoud wel door aan OpenRouter (zoals de Pi dat nu zelf doet), maar logt of bewaart die niet.
+- **Notatie.** `base64url` betekent base64 met het URL-alfabet zonder `=`-opvulling (RFC 4648 §5). Tijden in ondertekende berichten zijn UTC in de vorm `2026-11-30T09:15:00Z` (hele seconden, altijd `Z`). Tijden in gebeurtenissen zijn lokale tijd met offset (`2026-11-30T10:30:00+01:00`).
+
+## 2. Canonieke JSON en ondertekenen
+
+### 2.1 Canonieke JSON (exacte byteregels)
+
+Een handtekening gaat altijd over de **canonieke** vorm van een bericht, nooit over de bytes zoals ze over de lijn gingen. Zo maakt witruimte of sleutelvolgorde niet uit. De canonieke vorm is:
+
+1. **Codering:** UTF-8, zonder BOM. Ongeldige UTF-8 of een BOM in de invoer: weigeren.
+2. **Witruimte:** geen enkele spatie, tab of regelovergang buiten strings.
+3. **Objecten:** sleutels gesorteerd op hun UTF-8-bytes (gelijk aan de volgorde van Unicode-codepunten). Een sleutel die twee keer voorkomt: weigeren. Notatie `{"a":1,"b":2}`.
+4. **Arrays:** volgorde blijft gelijk. Notatie `[1,2]`.
+5. **Strings:** tussen `"`. Alleen deze tekens worden ge-escaped:
+   - `"` → `\"` en `\` → `\\`
+   - U+0008 → `\b`, U+000C → `\f`, U+000A → `\n`, U+000D → `\r`, U+0009 → `\t`
+   - overige U+0000–U+001F → `\u00xx` met **kleine** hexletters (bijvoorbeeld `\u000b`, `\u001f`)
+   - alle andere tekens, ook `/`, U+007F, U+2028, `<`, `>`, `&`, letters met accenten en emoji, gaan **ongewijzigd** als UTF-8 mee.
+   - Een losse surrogaat (bijvoorbeeld `"\ud800"` in de invoer): weigeren. Er vindt geen Unicode-normalisatie plaats.
+6. **Getallen:**
+   - Een getal met een gehele waarde (ook `1.0`, `1e2`, `-0`) wordt geschreven als decimaal geheel getal zonder punt of exponent: `1`, `100`, `0`. Het moet binnen ±(2⁵³−1) liggen, anders weigeren.
+   - Een getal met een breuk moet voldoen aan 0,0001 ≤ |x| < 10¹⁵ en wordt geschreven als de **kortste** decimale weergave die exact terugleest naar dezelfde IEEE-754-double, zonder exponent: `0.9`, `1.6`, `-1.5`, `123456789012345.6`. Dit is wat Python `repr(float)` en Go `strconv.FormatFloat(x, 'f', -1, 64)` in dat bereik geven. Buiten het bereik: weigeren.
+   - `NaN` en `Infinity` zijn geen JSON: weigeren.
+7. **Literals:** `true`, `false`, `null`.
+
+Ontwerpkeuze: in de berichten van dit protocol komen alleen gehele getallen en eenvoudige breuken voor (zoals `spreeksnelheid: 0.85`), dus deze regels zijn genoeg en makkelijk in elke taal te bouwen. Ze lijken op RFC 8785 (JCS), maar zijn eenvoudiger voor getallen.
+
+### 2.2 Wat wordt ondertekend
+
+```
+signing_input = UTF-8(domein) || 0x0A || canonieke_json(bericht zonder het veld "signature")
+signature     = base64url(Ed25519-handtekening over signing_input)   # 64 bytes → 86 tekens
+```
+
+Het **domein** voorkomt dat een handtekening voor het ene soort bericht ooit geldt voor een ander soort:
+
+| Domein | Ondertekend door | Bericht |
+|---|---|---|
+| `slingbag/settings/v1` | cloud | instellingenpakket |
+| `slingbag/command/v1` | cloud | opdrachttoken |
+| `slingbag/challenge/v1` | cloud | uitdaging voor apparaat-authenticatie |
+| `slingbag/device-auth/v1` | apparaat | antwoord op de uitdaging |
+| `slingbag/device-token/v1` | cloud | apparaattoken |
+| `slingbag/pairing-claim/v1` | apparaat | bezitsbewijs bij koppelen |
+| `slingbag/events/v1` | apparaat | gebeurtenissenbatch (verplicht bij relay) |
+| `slingbag/relay/v1` | cloud | relaytoken voor Bluetooth |
+
+Alleen het veld `signature` op het hoogste niveau wordt weggelaten; alle andere velden, ook `key_id`, vallen onder de handtekening.
+
+### 2.3 Sleutels
+
+- **Apparaatsleutel:** de Pi maakt bij de eerste start een Ed25519-sleutelpaar en bewaart de privésleutel in `~/slingbag-data/geheim/apparaat.key` (alleen leesbaar voor de dienst). De publieke sleutel (32 bytes, base64url) gaat bij het koppelen naar de cloud. Bij een nieuw koppelverzoek na ontkoppelen mag het apparaat dezelfde sleutel hergebruiken.
+- **Cloudsleutel:** de API ondertekent met `CLOUD_SIGNING_KEY` (seed van 32 bytes). Elke sleutel heeft een `key_id`; aanbevolen vorm `cloud-<jaar>-<n>`. `GET /v1/cloud-keys` geeft alle geldige publieke sleutels.
+- **Vertrouwen op de Pi:** de publieke cloudsleutels die de Pi accepteert, staan in de software-release (`slingbag/cloud_keys.json`, voor ontwikkelen aan te vullen via een instelling). Sleutels uit een koppelantwoord of van `/v1/cloud-keys` neemt de Pi alleen over als ze ook in die lijst staan. Zo kan een telefoon die berichten doorgeeft nooit een eigen sleutel laten vertrouwen.
+- **Rotatie:** een nieuwe sleutel komt eerst via een software-update in de lijst, daarna gaat de cloud ermee ondertekenen. De oude blijft geldig (`CLOUD_PUBLIC_KEYS`) tot alle apparaten zijn bijgewerkt.
+- **Vingerafdruk:** de eerste 16 hextekens van SHA-256 over de 32 ruwe sleutelbytes, om een sleutel in de app te tonen.
+
+### 2.4 Referentie in Python (voor de Pi)
+
+Deze functie is getest tegen alle gevallen in `canonical_json` en alle `signing_input_hex`-waarden van de testvectoren:
+
+```python
+import json, math
+
+MAX_SAFE = 2**53 - 1
+_SHORT = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+def _pairs(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"dubbele sleutel {key!r}")
+        obj[key] = value
+    return obj
+
+def _no_constant(name):
+    raise ValueError(f"{name} is niet toegestaan")
+
+def loads(data: bytes):
+    """Leest JSON streng: geldige UTF-8, geen BOM, geen dubbele sleutels, geen NaN."""
+    return json.loads(data.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_no_constant)
+
+def _number(x) -> str:
+    if isinstance(x, int):
+        if abs(x) > MAX_SAFE:
+            raise ValueError("geheel getal buiten bereik")
+        return str(x)
+    if math.isinf(x) or math.isnan(x):
+        raise ValueError("getal niet weer te geven")
+    if x.is_integer():
+        if abs(x) > MAX_SAFE:
+            raise ValueError("geheel getal buiten bereik")
+        return str(int(x))
+    if not 1e-4 <= abs(x) < 1e15:
+        raise ValueError("breuk buiten bereik")
+    return repr(x)
+
+def _string(s: str) -> str:
+    s.encode("utf-8")  # weigert losse surrogaten
+    out = ['"']
+    for ch in s:
+        if ch in _SHORT:
+            out.append(_SHORT[ch])
+        elif ord(ch) < 0x20:
+            out.append("\\u%04x" % ord(ch))
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+def _write(v) -> str:
+    if v is None: return "null"
+    if v is True: return "true"
+    if v is False: return "false"
+    if isinstance(v, (int, float)): return _number(v)
+    if isinstance(v, str): return _string(v)
+    if isinstance(v, list): return "[" + ",".join(_write(i) for i in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ",".join(_string(k) + ":" + _write(v[k]) for k in sorted(v)) + "}"
+    raise TypeError(type(v))
+
+def canonical(value) -> bytes:
+    return _write(value).encode("utf-8")
+
+def signing_input(domain: str, message: dict) -> bytes:
+    unsigned = {k: v for k, v in message.items() if k != "signature"}
+    return domain.encode("utf-8") + b"\n" + canonical(unsigned)
+```
+
+Voor Ed25519 zelf kan de Pi `cryptography` (pakket `python3-cryptography` in Raspberry Pi OS) of PyNaCl gebruiken.
+
+## 3. Koppelen
+
+Een medewerker maakt in de web-app een koppelcode voor een cliënt. De slingbag claimt die code met zijn publieke sleutel. Daarna hoort het apparaat bij die organisatie en cliënt.
+
+```
+Medewerker (web-app)            Cloud                         Slingbag
+      │ POST /v1/clients/{id}/pairing-codes │                        │
+      │────────────────────────────────────▶│                        │
+      │◀──── {code: "K7QM-4R9X", expires_at}│                        │
+      │   code via bluetooth (setup), hotspot of overtypen ─────────▶│
+      │                                     │◀─ POST /v1/pairing/claim (rechtstreeks of via telefoon)
+      │                                     │── {device_id, cloud_keys, …} ▶│
+```
+
+### 3.1 Koppelcode
+
+- 8 tekens uit `0123456789ABCDEFGHJKMNPQRSTVWXYZ` (Crockford-base32 zonder I, L, O en U), getoond als `XXXX-XXXX`.
+- Standaard 15 minuten geldig (`PAIRING_CODE_TTL`) en eenmalig. De cloud bewaart alleen SHA-256 van de genormaliseerde code.
+- **Normaliseren** (cloud én apparaat, vóór ondertekenen en opzoeken): hoofdletters, `-` en spaties weg, `O`→`0`, `I`/`L`→`1`. `k7qm 4r9x` wordt `K7QM4R9X`.
+- De cloud beperkt het aantal claimpogingen per IP-adres (429) tegen raden.
+
+### 3.2 Koppelverzoek
+
+`POST /v1/pairing/claim`, zonder token:
+
+```json
+{
+  "code": "K7QM-4R9X",
+  "public_key": "cSZR9FC6BbY4mLme9fe6RWMujiUn9_cVzWcexAJMxR4",
+  "device_info": {"model": "Raspberry Pi 3B", "software": "0.6.0"},
+  "proof": "r3WFkiJ8fqEHLxMMUvLnLWXpa5KEz94lX2jXSV8JSGsiqx1PymrMvg2c8MD5Ls2zTsYtgqtwI69lzXfBe3RFBA"
+}
+```
+
+`proof` is de handtekening met de apparaatsleutel, domein `slingbag/pairing-claim/v1`, over de canonieke vorm van **alleen** `{"code": <genormaliseerde code>, "public_key": <public_key>}`. In het voorbeeld is dat `{"code":"K7QM4R9X","public_key":"cSZR…xR4"}`. Daarmee bewijst het apparaat dat het de privésleutel heeft; `device_info` valt er bewust buiten.
+
+### 3.3 Antwoord
+
+`201`:
+
+```json
+{
+  "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+  "org_id": "0e6f2c4a-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
+  "client_id": "7c3e9a10-2f4b-4c6d-8e0f-1a2b3c4d5e6f",
+  "cloud_keys": [{"key_id": "cloud-2026-1", "alg": "Ed25519", "public_key": "…", "fingerprint": "…", "current": true}],
+  "api_base": "https://api.slingbag.example"
+}
+```
+
+Fouten: `404` code onbekend of verlopen, `409` code al gebruikt of publieke sleutel hoort al bij een ander actief apparaat, `400` bewijs klopt niet, `429` te veel pogingen.
+
+De Pi bewaart `device_id`, `org_id`, `client_id` en `api_base` in `~/slingbag-data/cloud.json` en controleert `cloud_keys` tegen zijn vertrouwde lijst ([2.3](#23-sleutels)).
+
+## 4. Apparaat-authenticatie
+
+Het apparaat bewijst wie het is met zijn privésleutel en krijgt een kortlevend apparaattoken. De uitdaging is door de cloud ondertekend, zodat de cloud niets hoeft op te slaan.
+
+1. `POST /v1/device/auth/challenge` met `{"device_id": "…"}` geeft:
+
+   ```json
+   {"device_id": "5b0f3a52-…", "nonce": "obLD1OX2BxgpOktcbX6PkKGyw9Tl9gcYKTpLXG1-j5A",
+    "expires_at": "2026-11-30T09:01:00Z", "key_id": "cloud-test-1", "signature": "cePe9si1…"}
+   ```
+
+   `nonce` is 32 willekeurige bytes (base64url), `expires_at` 60 seconden na nu. De cloud geeft ook een uitdaging voor onbekende apparaten (geen informatielek); het inwisselen faalt dan.
+
+2. Het apparaat ondertekent de **volledige** uitdaging, inclusief de `signature` van de cloud, met domein `slingbag/device-auth/v1` en stuurt `POST /v1/device/auth/token`:
+
+   ```json
+   {"challenge": { …de uitdaging ongewijzigd… }, "device_signature": "V0ypK4Ocbg…"}
+   ```
+
+3. De cloud controleert de eigen handtekening en de vervaltijd, zoekt de publieke sleutel van het apparaat op en controleert `device_signature`. Ingetrokken apparaten krijgen `403`. Antwoord: `{"token": "sbd1.…", "expires_at": "…"}`.
+
+**Apparaattoken:** `sbd1.<base64url(canonieke claims)>.<base64url(handtekening)>`, domein `slingbag/device-token/v1`, standaard 15 minuten geldig (`DEVICE_TOKEN_TTL`). Claims:
+
+```json
+{"client_id":"7c3e9a10-…","device_id":"5b0f3a52-…","exp":"2026-11-30T09:15:30Z","iat":"2026-11-30T09:00:30Z","key_id":"cloud-test-1","org_id":"0e6f2c4a-…"}
+```
+
+De claims-bytes moeten exact canoniek zijn; de cloud controleert per verzoek ook of het apparaat niet is ingetrokken. Het apparaat gebruikt het token als `Authorization: Bearer sbd1.…` en haalt een nieuw token als het minder dan 2 minuten geldig is of na een `401`.
+
+## 5. Instellingenpakket
+
+### 5.1 Vorm
+
+```json
+{
+  "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+  "version": 42,
+  "issued_at": "2026-11-30T09:15:00Z",
+  "payload": { … deel van config.json … },
+  "key_id": "cloud-test-1",
+  "signature": "…"
+}
+```
+
+- Domein `slingbag/settings/v1`, ondertekend door de cloud.
+- `version` is per apparaat strikt oplopend (1, 2, 3 …) en wordt nooit hergebruikt.
+- De cloud bewaart het ondertekende pakket als tekst en levert precies die bytes; een herhaald verzoek geeft dus hetzelfde pakket.
+
+### 5.2 Ophalen en toepassen
+
+- Rechtstreeks: `GET /v1/device/settings?known_version=<huidige>` met het apparaattoken. `200` met het pakket, of `204` als er niets nieuwers is. Via de WebSocket komt `{"t":"settings_available","version":43}` als er een nieuw pakket klaarstaat; zonder WebSocket vraagt de Pi elke 15 minuten.
+- Via Bluetooth: de telefoon haalt `GET /v1/devices/{id}/settings/latest` en schrijft het pakket naar de instellingen-karakteristiek ([8](#8-bluetooth-le)).
+
+De Pi controleert in deze volgorde en weigert bij de eerste fout:
+
+1. `key_id` staat in de vertrouwde lijst en de handtekening klopt.
+2. `device_id` is het eigen apparaat.
+3. `version` is groter dan de laatst toegepaste versie (geen terugrollen of herhalen).
+4. **Samenvoegen:** de huidige `config.json` blijft de basis. Elke sleutel op het hoogste niveau van `payload` vervangt de lokale waarde, behalve `hulpknop`: daarvan worden alleen de meegestuurde subsleutels vervangen (en binnen `hulpknop.begeleider` blijft `pushmelding` lokaal).
+5. Het resultaat moet slagen voor `config.validate()` van de Pi; anders blijft alles zoals het was.
+6. Opslaan (atomair, zoals `ConfigStore` nu al doet), daarna `version` onthouden en melden: `POST /v1/device/settings/ack` met `{"version": 42, "result": "toegepast"}` of `{"version": 42, "result": "geweigerd", "errors": ["…"]}`. Bij Bluetooth gaat de melding via de status-karakteristiek en geeft de telefoon hem door.
+
+Een sessie die loopt, wordt niet onderbroken: de Pi past het pakket toe en de nieuwe teksten gelden vanaf de volgende uitnodiging (zelfde gedrag als opslaan in de lokale app).
+
+### 5.3 Payload en mapping
+
+De payload gebruikt de **sleutels en vormen van `config.json`** (zie `slingbag/config.py`), zodat de Pi hem met zijn bestaande validatie kan controleren.
+
+| Payload (`config.json`) | Bron in de cloud | Regels |
+|---|---|---|
+| `taal` | `clients.language` | `nl` of `en` |
+| `volume` | `clients.volume` | 0–100 |
+| `lampje` | `clients.led_mode` | `normaal`, `discreet`, `uit` |
+| `tijden` | `clients.timing` | `uitstel_min`, `pauze_max_min`, `sessie_max_min` |
+| `profielen[]` | `profiles` van de cliënt | per profiel: `id`=`key`, `naam`=`name`, `spreeksnelheid`=`speech_rate`, `antwoord_wachttijd_s`=`answer_wait_s`, `knopuitleg`=`button_explanation`, `korte_stappen`=`short_steps` |
+| `profiel` | `clients.active_profile_id` → `profiles.key` | moet in `profielen` staan |
+| `activiteiten[]` | `client_activities` (alleen `enabled`) met hun vastgepinde `template_versions.content` | `id`=`client_activities.key`; inhoud = `content` met per veld de `overrides` eroverheen; `opname` altijd `null` |
+| `activiteiten[].stappen[].kort` | in de sjabloonversie of de override | optioneel, hooguit 200 tekens |
+| `activiteiten[].en` | `content.en` of override | optioneel |
+| `planning[]` | `schedules` waarvan de activiteit aan staat | `id`=`key`, `activiteit`=`client_activities.key`, `tijd`=`time_of_day`, `dagen`=`days`, `actief`=`active` |
+| `hulpknop.actief`, `geheugen_bijwerken`, `gesprekken_bewaren`, `bewaartermijn_dagen`, `spreekpauze_s`, `stilte_s`, `gesprek_max_min` | `clients.help_settings` | alleen meegestuurd als ingevuld |
+| `hulpknop.gebruiker.naam` | `clients.display_name` | weergavenaam, zoals de assistent de cliënt aanspreekt |
+| `hulpknop.gebruiker.aanspreekvorm`, `over`, `noodplan` | `clients.help_profile` | |
+| `hulpknop.begeleider.naam`, `relatie`, `bereikbaar`, `tijden` | `clients.caretaker` | `pushmelding` blijft lokaal |
+
+**Blijft lokaal op de Pi** (nooit in de payload): `versie`, `stem`, `stem_en`, `aandachtsgeluid`, `speaker`, `teksten`, eigen opnames, `hulpknop.pushmelding`, de OpenRouter-sleutel, en de modelkeuzes `hulpknop.model`, `transcriptiemodel`, `stemmodel`, `stembron`, `online_stem`, `spreeksnelheid`, `denkniveau`, `alleen_zdr`. Die modelkeuzes beheert de cloud per organisatie in `org_ai_settings` zodra de Pi via de AI-gateway werkt.
+
+Een volledig voorbeeld staat in de testvector `settings_package`.
+
+## 6. Gebeurtenissen
+
+### 6.1 Batch
+
+```json
+{
+  "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+  "events": [
+    {"seq": 101, "ts": "2026-11-30T10:30:00+01:00", "type": "uitnodiging", "session": "s-8f2a",
+     "state": "uitnodiging", "activity": "koffie", "step": null, "detail": "bron: planning; profiel standaard"},
+    {"seq": 102, "ts": "2026-11-30T10:30:20+01:00", "type": "keuze", "session": "s-8f2a",
+     "state": "keuze", "activity": "koffie", "step": null, "detail": "beginnen"}
+  ],
+  "signature": "…"
+}
+```
+
+Velden per gebeurtenis (gelijk aan de kolommen van `logboek.csv`):
+
+| Veld | Type | Uit het logboek |
+|---|---|---|
+| `seq` | geheel getal ≥ 1 | nieuw: begint bij 1 na het koppelen (elk `device_id` heeft een eigen reeks), oplopend zonder gaten, nooit hergebruikt (ook niet na het wissen van het logboek); gebeurtenissen van vóór het koppelen gaan niet mee |
+| `ts` | lokale tijd met offset | `tijdstip` |
+| `type` | `^[a-z][a-z0-9_]{0,39}$` | `gebeurtenis` |
+| `session` | tekst ≤ 40 | `sessie` |
+| `state` | tekst ≤ 40 | `toestand` |
+| `activity` | tekst ≤ 40 | `activiteit` (het id) |
+| `step` | geheel getal of `null` | `stap` |
+| `detail` | tekst ≤ 500 | `detail` |
+| `summary` | object | alleen bij `gesprek_samenvatting` |
+
+Bekende typen uit de huidige Pi-code: `opgestart`, `afsluiten`, `uitnodiging`, `uitnodiging_overgeslagen`, `uitstel_vervallen`, `uitstel_gewist`, `keuze`, `stap`, `herhaal`, `knopuitleg`, `pauze`, `hervat`, `nog_niet_klaar`, `geen_antwoord`, `afgerond`, `gestopt`, `hulp_gevraagd`, `hulp_begeleider`, `hulpgesprek_start`, `hulpgesprek_einde`, `hulp_activiteit`, `hulp_terugval`, `geheugen_bijgewerkt`, `bericht_niet_voorgelezen`, `fout`, `klok_gelijkgezet`, `speaker_gekoppeld`, `bluetooth_vergeten`, plus nieuw `gesprek_samenvatting`. Nieuwe typen mogen erbij; de cloud bewaart onbekende typen gewoon.
+
+### 6.2 Idempotent en betrouwbaar
+
+- De Pi schrijft elke gebeurtenis eerst in een lokale outbox (met `seq`) en pas na bevestiging mag hij hem uit de outbox halen. Het lokale `logboek.csv` blijft daarnaast bestaan.
+- `POST /v1/device/events` (rechtstreeks) of via de telefoon `POST /v1/relay/devices/{id}/events`. Hooguit 500 gebeurtenissen of 256 KiB per batch.
+- De cloud voegt toe met `ON CONFLICT (device_id, seq) DO NOTHING`. Dezelfde batch twee keer sturen is dus veilig.
+- Antwoord: `{"accepted": 2, "duplicates": 0, "ack_seq": 102}`. `ack_seq` is de hoogste `seq` waarvoor de cloud **alle** eerdere `seq`'s heeft. Alles t/m `ack_seq` mag de Pi uit de outbox halen; de rest stuurt hij opnieuw.
+- Bij een fout: opnieuw proberen met oplopende wachttijd (2 s, 4 s … maximaal 5 minuten, met wat willekeur).
+
+### 6.3 Handtekening
+
+`signature` (domein `slingbag/events/v1`, met de apparaatsleutel, over de batch zonder `signature`) is **verplicht bij relay** via de telefoon: zo kan de telefoon gebeurtenissen niet aanpassen of verzinnen. Rechtstreeks over HTTPS is het apparaattoken genoeg en mag `signature` ontbreken; als hij er is, controleert de cloud hem.
+
+### 6.4 Gesprekssamenvatting
+
+Na elk hulpknopgesprek maakt de Pi één gebeurtenis `gesprek_samenvatting` met een `summary`-object. **Er gaat geen transcriptie, geen opname en geen herinnering mee.**
+
+```json
+{"seq": 103, "ts": "2026-11-30T14:02:11+01:00", "type": "gesprek_samenvatting", "session": "", "state": "rust",
+ "activity": "", "step": null, "detail": "",
+ "summary": {"category": "orientatie", "outcome": "opgelost", "urgent": false, "turns": 4,
+             "misunderstandings": 1, "duration_s": 95, "started_at": "2026-11-30T14:00:36+01:00",
+             "text": "Vroeg welke dag het is en of er vandaag bezoek komt."}}
+```
+
+| Veld | Waarden |
+|---|---|
+| `category` | `activiteit`, `orientatie`, `herinnering`, `gezelschap`, `praktisch`, `gezondheid`, `onrust`, `begeleider`, `technisch`, `overig` |
+| `outcome` | `opgelost`, `activiteit_gestart`, `begeleider_ingeschakeld`, `doorverwezen_noodplan`, `afgebroken`, `niet_begrepen`, `technische_fout` |
+| `urgent` | waar als `verbind_met_begeleider` met spoed is aangeroepen |
+| `turns` | aantal beurten van de gebruiker |
+| `misunderstandings` | aantal keer niet verstaan of niet begrepen |
+| `duration_s`, `started_at` | duur en begin |
+| `text` | hooguit 300 tekens, zonder namen van personen, zonder letterlijke citaten |
+
+Regels voor de Pi: het model dat de samenvatting maakt krijgt de opdracht geen namen, adressen of citaten op te nemen; de Pi vervangt daarna nog de bekende namen (gebruiker, begeleider) door "de gebruiker" en "de begeleider" en kapt af op 300 tekens. De cloud weigert onbekende velden in `summary`.
+
+## 7. Live-opdrachten en status
+
+### 7.1 Opdrachten
+
+Een medewerker geeft een opdracht met `POST /v1/devices/{id}/commands`. De cloud maakt een kortlevend, ondertekend opdrachttoken (domein `slingbag/command/v1`, standaard 60 seconden geldig):
+
+```json
+{"args": {"stap": -10}, "cmd_id": "c0ffee00-1111-4222-8333-444455556666", "command": "volume",
+ "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c", "expires_at": "2026-11-30T09:21:00Z",
+ "issued_at": "2026-11-30T09:20:00Z", "key_id": "cloud-test-1", "signature": "pwVzg3QC…"}
+```
+
+| `command` | `args` | Doet op de Pi hetzelfde als |
+|---|---|---|
+| `volume` | `{"volume": 0–100}` of `{"stap": -100…100}` (precies één) | `POST /api/acties/volume` |
+| `hulp_begeleider` | `{"soort": "aanwijzing" \| "voorgedaan" \| "overgenomen"}` | `POST /api/acties/begeleiderhulp` |
+| `profiel` | `{"profiel": "<profiel-id>"}` | `POST /api/acties/profiel` |
+| `uitnodigen` | `{"activiteit": "<activiteit-id>"}` | `POST /api/acties/uitnodigen` |
+| `stop` | `{}` | `POST /api/acties/stop` |
+
+Bezorging: is het apparaat via de WebSocket verbonden, dan stuurt de cloud `{"t":"command","command":{…token…}}` en is het antwoord `delivery: "websocket"`. Anders is het antwoord `delivery: "relay_nodig"` en kan de web-app het token via Bluetooth naar de opdracht-karakteristiek schrijven. Hetzelfde token mag via beide wegen aankomen; de Pi voert het één keer uit.
+
+De Pi controleert:
+
+1. Handtekening en `key_id` (vertrouwde lijst), `device_id` is het eigen apparaat.
+2. Geldigheid: `issued_at − 120 s ≤ nu ≤ expires_at + 120 s`. Is de klok van de Pi niet gesynchroniseerd (geen NTP sinds de start, de Pi 3B heeft geen klokbatterij), dan accepteert hij het token alleen als `issued_at` niet ouder is dan de nieuwste `issued_at` die hij eerder zag (van een pakket of opdracht) min 10 minuten.
+3. **Herhaling:** een `cmd_id` die in de afgelopen 30 minuten al is gezien, wordt niet nog eens uitgevoerd maar krijgt hetzelfde antwoord.
+4. De argumenten zijn geldig in de huidige toestand (bijvoorbeeld bestaand profiel).
+
+Daarna meldt de Pi: `{"t":"ack","cmd_id":"…","result":"ok"|"fout"|"verlopen"|"geweigerd","message":"…"}` via de WebSocket, of via de status-karakteristiek (de telefoon geeft hem door met `POST /v1/relay/devices/{id}/command-acks`).
+
+### 7.2 Status
+
+```json
+{"t": "status", "ts": "2026-11-30T10:31:02+01:00", "toestand": "begeleiding", "activiteit": "koffie",
+ "stap": 2, "stappen": 4, "sessie": "s-8f2a", "profiel": "standaard", "volume": 60, "lamp": "aan",
+ "fout": null, "hulp_fase": null, "speaker_verbonden": true, "software": "0.6.0",
+ "settings_version": 42, "waarschuwingen": []}
+```
+
+De velden volgen `/api/status` van de Pi (`snapshot()` in `interaction.py`). Geen namen, geen inhoud van gesprekken. De Pi stuurt een status bij elke toestandswijziging en anders elke 60 seconden. Via Bluetooth geeft de telefoon de status door met `POST /v1/relay/devices/{id}/status`.
+
+### 7.3 WebSocket
+
+- Apparaat: `GET /v1/device/ws`, subprotocol `slingbag.v1`, header `Authorization: Bearer sbd1.…`.
+- Medewerkers (browser): `GET /v1/live/ws`, subprotocollen `slingbag.v1` en `bearer.<token>` (een browser kan geen Authorization-header meesturen).
+- Elk bericht is één JSON-object met veld `t`:
+
+| `t` | Richting | Inhoud |
+|---|---|---|
+| `command` | cloud → apparaat | `command`: opdrachttoken |
+| `settings_available` | cloud → apparaat | `version` |
+| `status` | apparaat → cloud | zie 7.2 |
+| `ack` | apparaat → cloud | zie 7.1 |
+| `ping` / `pong` | beide | `ts`; het apparaat pingt elke 25 s, de cloud sluit na 75 s stilte |
+| `device_status` | cloud → medewerker | `device_id`, `online`, `status` |
+| `command_result` | cloud → medewerker | `device_id`, `cmd_id`, `result`, `message` |
+
+- Opnieuw verbinden: na 1 s, 2 s, 4 s … maximaal 60 s, met willekeur. Na het verbinden stuurt het apparaat meteen een status.
+- Meer API-instanties: een instantie die een opdracht maakt, doet `NOTIFY slingbag_live` met alleen id's (`{"org_id","device_id","cmd_id"}`); de instantie met de WebSocket van dat apparaat leest het token uit `device_commands` en stuurt het door.
+
+## 8. Bluetooth LE
+
+### 8.1 Rollen en wanneer
+
+- De Pi is een BLE-**peripheral** met een GATT-server (BlueZ, D-Bus). De web-app op de telefoon is de **central** (Web Bluetooth).
+- Web Bluetooth werkt in Chrome en Edge op Android en desktop. **iPhone (Safari) heeft geen Web Bluetooth**; zie [8.7](#87-iphone-hotspot-als-terugval).
+- De Pi adverteert de service altijd zolang hij aan staat, met de naam `Slingbag-XXXX` (laatste 4 tekens van de vingerafdruk van de apparaatsleutel), zodat een begeleider de juiste slingbag kiest.
+- Op de Pi 3B delen wifi en Bluetooth één antenne; ook de Bluetoothspeaker gebruikt Bluetooth. De GATT-server moet daarom zuinig zijn (alleen verkeer als de telefoon erom vraagt).
+
+### 8.2 Service en karakteristieken
+
+Basis-UUID: `a186xxxx-36e7-4e53-939e-db90c121a38f`.
+
+| Naam | UUID | Eigenschappen | Inhoud (JSON, in frames) |
+|---|---|---|---|
+| Service | `a1860001-36e7-4e53-939e-db90c121a38f` | primary | — |
+| info | `a1860002-36e7-4e53-939e-db90c121a38f` | read | `{"protocol":1,"device_id":"…"\|null,"gekoppeld":true,"koppelmodus":false,"max_chunk":180,"software":"0.6.0"}` |
+| status | `a1860003-36e7-4e53-939e-db90c121a38f` | read, notify | lezen: laatste status (7.2); notify: `status`, `ack`, `settings_result`, `setup`, `fout` |
+| opdracht | `a1860004-36e7-4e53-939e-db90c121a38f` | write (met antwoord), encrypted | opdrachttoken (7.1) |
+| instellingen | `a1860005-36e7-4e53-939e-db90c121a38f` | write (met antwoord), encrypted | instellingenpakket (5.1) |
+| instellingenversie | `a1860006-36e7-4e53-939e-db90c121a38f` | read | `{"device_id":"…","version":42}` |
+| logboek | `a1860007-36e7-4e53-939e-db90c121a38f` | write, read, encrypted | schrijven: verzoek met cursor; lezen: ondertekende gebeurtenissenbatch (6.1) |
+| setup | `a1860008-36e7-4e53-939e-db90c121a38f` | write (met antwoord), encrypted | alleen in koppelmodus: wifi en koppelcode |
+
+"Encrypted" betekent dat BlueZ de karakteristiek met `encrypt-write`/`encrypt-read` aanbiedt: de verbinding moet versleuteld zijn (LE Secure Connections). De telefoon koppelt dan eenmalig via het systeemvenster ("Just Works"). Dat beschermt tegen meeluisteren, niet tegen een actieve aanvaller in de buurt; daarom zijn opdrachten en instellingen ondertekend, is het logboek afgeschermd met een relaytoken en werkt setup alleen in koppelmodus.
+
+### 8.3 Frames
+
+Elke waarde die over een karakteristiek gaat (schrijven, lezen of notify) is één **frame**:
+
+```
+byte 0–1  msg_id   uint16, big-endian  — kiest de afzender, per bericht ophogen (wrap na 65535)
+byte 2–3  index    uint16, big-endian  — 0 … total−1
+byte 4–5  total    uint16, big-endian  — aantal frames van dit bericht (≥ 1; 0 = "geen bericht")
+byte 6…   data     een stuk van de UTF-8-JSON van het bericht
+```
+
+- Een bericht wordt in stukken van hooguit `chunk` bytes geknipt en in volgorde verstuurd; ook een kort bericht is één frame (`total = 1`).
+- De ontvanger plakt de stukken per `msg_id` aan elkaar en parseert pas als alle `total` frames binnen zijn. Een frame met een onverwachte `index` of een nieuw `msg_id` midden in een bericht: het oude bericht vervalt.
+- Een onvolledig bericht vervalt na 30 seconden. Een bericht mag hooguit 256 KiB zijn (instellingen) en 16 KiB voor de andere karakteristieken.
+- Fouten meldt de Pi met een notify op status: `{"t":"fout","msg_id":7,"code":"te_groot"|"ongeldig"|"niet_toegestaan"|"verlopen","message":"…"}`.
+
+### 8.4 MTU en stukgrootte
+
+- Een GATT-waarde kan bij schrijven en notify hooguit `ATT_MTU − 3` bytes zijn. Met 6 bytes kop is de ruimte voor data dus `ATT_MTU − 9`.
+- Web Bluetooth laat de MTU niet zien. Daarom zet de Pi de stukgrootte in `info.max_chunk`: `onderhandelde MTU − 9` (BlueZ geeft de MTU mee bij `AcquireWrite`/`AcquireNotify`), begrensd op 500. Chrome op Android onderhandelt meestal 517 (dus 500 bytes data).
+- De telefoon gebruikt `chunk = info.max_chunk`. Mislukt een schrijfactie toch, dan valt hij terug op 14 bytes (MTU 23, het minimum) en meldt dat in de app.
+- De telefoon schrijft altijd **met antwoord** (`writeValueWithResponse`) en wacht per frame op bevestiging. Dat is langzamer maar houdt de volgorde vast en voorkomt dat de buffer van de Pi overloopt.
+- Notifies stuurt de Pi met dezelfde stukgrootte, met minstens 10 ms tussen frames.
+
+### 8.5 Wat er per karakteristiek gebeurt
+
+**Instellingen.** De telefoon leest eerst `instellingenversie`. Is de versie in de cloud hoger, dan schrijft hij het pakket uit `GET /v1/devices/{id}/settings/latest` in frames naar `instellingen`. De Pi controleert en past toe zoals in [5.2](#52-ophalen-en-toepassen) en stuurt een notify `{"t":"settings_result","version":42,"result":"toegepast"|"geweigerd","errors":[…]}`. De telefoon geeft dat door met `POST /v1/relay/devices/{id}/settings-ack`.
+
+**Opdracht.** De telefoon schrijft het token uit `CommandIssued` (bij `delivery: "relay_nodig"`). Antwoord als notify `{"t":"ack",…}`.
+
+**Logboek (lezen met cursor).**
+
+1. De telefoon vraagt een relaytoken aan de cloud: `POST /v1/devices/{id}/relay-token` (domein `slingbag/relay/v1`, scope `log`, 5 minuten geldig).
+2. Hij schrijft naar `logboek`: `{"after_seq": 100, "max": 200, "relay_token": { …token… }}`. `after_seq` is de `ack_seq` uit de cloud (of 0).
+3. De Pi controleert het token, maakt een **ondertekende** batch (6.1, 6.3) met gebeurtenissen met `seq > after_seq` (hooguit `max` en 16 KiB) en zet die klaar.
+4. De telefoon leest `logboek` herhaaldelijk; elke leesactie geeft het volgende frame. Na het laatste frame geeft een leesactie een frame met `total = 0`. Zijn er geen nieuwe gebeurtenissen, dan bevat de batch `"events": []`.
+5. De telefoon stuurt de batch ongewijzigd naar `POST /v1/relay/devices/{id}/events`, krijgt `ack_seq` terug en herhaalt vanaf stap 2 met die cursor tot de batch leeg is. Bevestigde gebeurtenissen haalt de Pi pas uit zijn outbox als hij de cursor bij een volgend verzoek ziet (`after_seq` ≥ hun `seq`) of als hij ze later zelf rechtstreeks bevestigd krijgt.
+
+**Status.** De telefoon abonneert zich op notify van `status` en geeft elke `status` door met `POST /v1/relay/devices/{id}/status` (hooguit één per 10 seconden).
+
+**Setup (eerste installatie).** Alleen in **koppelmodus**: de Pi is nog niet gekoppeld, of een begeleider houdt geel en blauw samen 5 seconden vast (nieuw knopgebaar; groen + rood blijft uitzetten). Koppelmodus stopt na 10 minuten of na een gelukte koppeling.
+
+1. De telefoon schrijft `{"t":"setup","wifi":{"ssid":"Thuis","password":"…"},"claim_code":"K7QM-4R9X"}`. Beide velden zijn optioneel (`null`), bijvoorbeeld alleen wifi wijzigen.
+2. De Pi meldt de voortgang met notifies `{"t":"setup","stage":"wifi_verbinden"|"wifi_ok"|"wifi_fout"|"koppelen"|"gekoppeld"|"koppelen_fout"|"claim_relay","message":"…"}`.
+3. Heeft de Pi internet, dan doet hij het koppelverzoek (3.2) zelf. Lukt dat niet, dan stuurt hij `{"t":"setup","stage":"claim_relay","claim":{…koppelverzoek…}}`; de telefoon post dat naar `POST /v1/pairing/claim` en schrijft het antwoord terug als `{"t":"claim_result","result":{…PairingClaimResult…}}`. De Pi neemt alleen cloudsleutels over die in zijn vertrouwde lijst staan.
+
+Het wifiwachtwoord gaat alleen over de versleutelde verbinding, wordt alleen in NetworkManager opgeslagen en komt nooit in een log of notify.
+
+### 8.6 Hoe de web-app doorgeeft (samenvatting)
+
+| Van → naar | Bericht | Cloudroute |
+|---|---|---|
+| cloud → Pi | instellingenpakket | `GET /v1/devices/{id}/settings/latest` → schrijven `instellingen` |
+| Pi → cloud | bevestiging pakket | notify `settings_result` → `POST /v1/relay/devices/{id}/settings-ack` |
+| cloud → Pi | opdrachttoken | `POST /v1/devices/{id}/commands` → schrijven `opdracht` |
+| Pi → cloud | bevestiging opdracht | notify `ack` → `POST /v1/relay/devices/{id}/command-acks` |
+| Pi → cloud | gebeurtenissen | `POST /v1/devices/{id}/relay-token`, schrijven + lezen `logboek` → `POST /v1/relay/devices/{id}/events` |
+| Pi → cloud | status | notify `status` → `POST /v1/relay/devices/{id}/status` |
+| telefoon → Pi → cloud | setup en koppelen | schrijven `setup`, eventueel `POST /v1/pairing/claim` |
+
+De telefoon moet zelf internet hebben en ingelogd zijn om door te geven; zonder internet kan hij niets aan de cloud doorgeven. Voor directe bediening zonder internet blijft de bestaande lokale app van de Pi bestaan (`http://slingbag.local` of de hotspot).
+
+### 8.7 iPhone: hotspot als terugval
+
+Op een iPhone werkt Web Bluetooth niet. Daar loopt alles via de cloud zodra de Pi thuiswifi heeft. Voor de **eerste installatie** gebruikt de iPhone het bestaande wifinetwerk **Slingbag** van de Pi (actief als er geen bekend netwerk is):
+
+1. Verbind de iPhone met `Slingbag` (wachtwoord `slingbag-demo`) en open `http://10.42.0.1/koppelen`.
+2. Die lokale pagina van de Pi stuurt **hetzelfde setupbericht** als bij Bluetooth naar `POST http://10.42.0.1/api/cloud/setup` en toont dezelfde voortgang (`GET /api/cloud/setup` geeft de laatste `setup`-melding).
+3. Zodra de Pi met de thuiswifi verbonden en gekoppeld is, verdwijnt de hotspot en gaat de iPhone terug naar de web-app in de cloud.
+
+Koppelen via de hotspot kan alleen in koppelmodus, net als via Bluetooth.
+
+## 9. Versies van het protocol
+
+- `protocol` in `info` en het `/v1` in de routes geven de hoofdversie. Nieuwe optionele velden mogen erbij zonder nieuwe versie; ontvangers negeren onbekende velden, **behalve** in ondertekende berichten: daar telt elk veld mee in de handtekening, dus een ontvanger bewaart het bericht ongewijzigd.
+- Een wijziging in de canonieke regels of de domeinen is een nieuwe hoofdversie (`…/v2`).
+- Na elke wijziging in `internal/signing`: `make testvectors` en de Python-tests op de Pi tegen het nieuwe bestand draaien.
+
+## 10. Testvectoren
+
+`docs/protocol-testvectors.json` bevat:
+
+- `keys`: testsleutels uit vaste seeds (cloud `000102…1f`, apparaat `1f1e…00`) met publieke sleutel en vingerafdruk. **Nooit in productie gebruiken.**
+- `canonical_json`: invoer met verwachte canonieke tekst, of `"error": true` als de invoer geweigerd moet worden.
+- Per bericht (`settings_package`, `command_token`, `pairing_claim`, `event_batch`, `relay_token` en `device_challenge.challenge`): `message` (het ondertekende bericht), `unsigned_canonical`, `signing_input_hex` en `signature`.
+- `device_challenge.response`: het antwoord van het apparaat met `device_signed_canonical` en `device_signing_input_hex`.
+- `device_token`: het token met zijn canonieke claims en een tijdstip `verify_at` waarop het geldig is.
+
+Ed25519 is deterministisch: dezelfde sleutel en invoer geven altijd dezelfde handtekening. Een implementatie is goed als ze voor elke vector dezelfde `signing_input_hex` maakt en dezelfde `signature` oplevert (of minstens accepteert).

@@ -2,15 +2,13 @@ import type { ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router";
 import { useAuth } from "./auth/AuthContext";
 import { Shell } from "./layout/Shell";
+import { ApparatenPage } from "./pages/apparaten/ApparatenPage";
+import { ClientenPage } from "./pages/clienten/ClientenPage";
 import { LoginPage } from "./pages/LoginPage";
-import {
-  ApparatenPage,
-  ClientenPage,
-  NotFoundPage,
-  OrganisatiePage,
-  SjablonenPage,
-  TrendsPage,
-} from "./pages/pages";
+import { NotFoundPage } from "./pages/NotFoundPage";
+import { OrganisatiePage } from "./pages/organisatie/OrganisatiePage";
+import { SjablonenPage } from "./pages/sjablonen/SjablonenPage";
+import { TrendsPage } from "./pages/trends/TrendsPage";
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { session } = useAuth();

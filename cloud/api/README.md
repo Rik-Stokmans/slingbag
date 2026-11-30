@@ -1,0 +1,121 @@
+# Slingbag-API (Go)
+
+De API van het slingbag-platform: zorgorganisaties beheren hier sjablonen, cliënten en slingbags, en de slingbags halen er hun instellingen op. Geschreven in Go 1.26 met alleen de standaardbibliotheek voor HTTP (routing met patronen als `GET /v1/clients/{clientId}`), pgx v5 met handgeschreven SQL, PostgreSQL met Row-Level Security en `log/slog`.
+
+Het contract staat in [`openapi.yaml`](openapi.yaml) (OpenAPI 3.1) en is leidend: eerst het contract aanpassen, dan de route bouwen. Het syncprotocol met de Pi staat in [`docs/protocol.md`](../../docs/protocol.md).
+
+## Wat er al is en wat nog niet
+
+| Onderdeel | Status |
+|---|---|
+| `cmd/api` | Werkt: configuratie, logging, migraties bij de start, health (`/healthz`, `/readyz`), publieke sleutels (`/v1/cloud-keys`), netjes afsluiten. |
+| `internal/platform/*` | Werkt en is getest: config, database met RLS-scope, migraties, auth (OIDC en ontwikkel-login), HTTP-hulpmiddelen, testdatabase. |
+| `internal/signing` | Werkt en is getest tegen de testvectoren: canonieke JSON en alle ondertekende berichten van het protocol. |
+| `migrations/0001_schema.sql` | Volledig schema voor alle domeinen, met RLS op elke tabel van een organisatie. |
+| `internal/org`, `templates`, `clients`, `devices`, `sync`, `live`, `trends`, `ai` | **Nog leeg.** Alleen een `Register`-functie en een `doc.go` met wat de eigenaar moet bouwen. De routes uit het contract geven nu 404. |
+
+## Mappen
+
+```
+cmd/api/              main: configuratie, afhankelijkheden, routes, afsluiten
+cmd/testvectors/      maakt docs/protocol-testvectors.json
+internal/platform/
+  config/             instellingen uit omgevingsvariabelen
+  db/                 pgx-pool, WithOrgTx (RLS-scope per transactie), foutcodes
+  httpx/              JSON lezen/schrijven, foutformaat, request-id, logging, CORS, herstel na panic
+  auth/               Identity, OIDC-JWT (Entra External ID), ontwikkeltokens, apparaattokens, rollen
+  migrate/            ingebedde SQL-migraties uitvoeren
+  testdb/             wegwerp-PostgreSQL voor tests (initdb + pg_ctl)
+  app/                Deps: alles wat een domeinpakket nodig heeft
+internal/signing/     canonieke JSON en Ed25519 (protocol)
+internal/<domein>/    org, templates, clients, devices, sync, live, trends, ai
+migrations/           NNNN_naam.sql, ingebed in de binary
+openapi.yaml          het contract
+```
+
+## Lokaal draaien
+
+Vereist: Go 1.26 en PostgreSQL 16 (bijvoorbeeld `brew install postgresql@16`). Docker is niet nodig.
+
+```sh
+createdb slingbag
+
+# 1. Eén keer migreren als eigenaar (maakt ook de rol slingbag_app aan).
+MIGRATE_DATABASE_URL="postgres://$USER@localhost/slingbag?sslmode=disable" make run   # stop met Ctrl-C na "migraties bijgewerkt"
+
+# 2. Inlogrol voor de API: geen eigenaar en geen superuser, zodat RLS altijd geldt.
+psql slingbag -c "CREATE ROLE slingbag_api LOGIN PASSWORD 'dev' NOSUPERUSER NOBYPASSRLS IN ROLE slingbag_app"
+
+# 3. Starten.
+export DATABASE_URL="postgres://slingbag_api:dev@localhost/slingbag?sslmode=disable"
+export MIGRATE_DATABASE_URL="postgres://$USER@localhost/slingbag?sslmode=disable"
+make run
+```
+
+Inloggen in dev:
+
+```sh
+curl -s localhost:8080/v1/auth/dev/login -H 'Content-Type: application/json' \
+  -d '{"email":"rik@example.org","org_slug":"demo-zorg","role":"admin"}'
+```
+
+Dit maakt zo nodig de organisatie, de medewerker en het lidmaatschap aan en geeft een token voor `Authorization: Bearer …`. In productie (`API_ENV=prod`) bestaat deze route niet.
+
+### Omgevingsvariabelen
+
+| Variabele | Standaard | Betekenis |
+|---|---|---|
+| `API_ENV` | `dev` | `dev`, `test` of `prod`. Alleen dev en test staan de ontwikkel-login toe. |
+| `HTTP_ADDR` | `:8080` | Adres om op te luisteren. |
+| `DATABASE_URL` | leeg | Verbinding als app-rol (RLS). Leeg in dev: de API draait zonder database. Verplicht in prod. |
+| `MIGRATE_DATABASE_URL` | leeg | Verbinding als eigenaar; als gezet, migreert de API bij de start. |
+| `LOG_LEVEL`, `LOG_FORMAT` | `info`, `json` | `debug`…`error`; `json` of `text`. |
+| `SHUTDOWN_TIMEOUT` | `15s` | Tijd voor lopende verzoeken bij afsluiten. |
+| `CORS_ORIGINS` | leeg | Kommagescheiden origins van de web-app (alleen nodig als die op een ander domein staat). |
+| `OIDC_ISSUER`, `OIDC_AUDIENCE` | leeg | Entra External ID; verplicht in prod. |
+| `OIDC_JWKS_URL` | `<issuer>/discovery/v2.0/keys` | Sleutels van de OIDC-aanbieder. |
+| `DEV_TOKEN_SECRET` | willekeurig | Geheim voor ontwikkeltokens; verboden in prod. |
+| `CLOUD_SIGNING_KEY`, `CLOUD_SIGNING_KEY_ID` | tijdelijk in dev | Ed25519-seed (32 bytes, base64url of hex) en id; verplicht in prod. |
+| `CLOUD_PUBLIC_KEYS` | leeg | Oudere publieke sleutels die nog gelden: `id=base64url,…`. |
+| `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` | leeg, OpenRouter | Voor de AI-gateway (nog niet gebouwd). |
+| `AI_CHAT_MODEL`, `AI_MEMORY_MODEL`, `AI_TRENDS_MODEL` | `anthropic/claude-sonnet-5.5` | Standaardmodellen voor nieuwe organisaties. |
+| `AI_TRANSCRIPTION_MODEL`, `AI_SPEECH_MODEL` | Voxtral, Gemini TTS | Zelfde modellen als de Pi nu gebruikt. |
+| `DEVICE_TOKEN_TTL`, `COMMAND_TOKEN_TTL`, `PAIRING_CODE_TTL` | `15m`, `60s`, `15m` | Geldigheid van apparaattokens, opdrachten en koppelcodes. |
+
+## Testen
+
+```sh
+make test          # go vet + go test ./...
+make test-db       # zelfde, maar faalt als PostgreSQL ontbreekt (voor CI)
+make testvectors   # docs/protocol-testvectors.json opnieuw maken
+```
+
+Databasetests starten zelf een wegwerp-PostgreSQL (`internal/platform/testdb`): `initdb` in een tijdelijke map, luisteren op een vrije poort op 127.0.0.1, migraties uitvoeren en per test een verse database. Na afloop wordt de cluster gestopt en de map verwijderd. De binaries worden gezocht via `PG_BIN`, `PATH`, `/opt/homebrew/bin`, `/usr/local/bin` en `/usr/lib/postgresql/*/bin`; ontbreken ze, dan slaan de databasetests over.
+
+Belangrijke tests:
+
+- `internal/platform/db/rls_test.go`: vult twee organisaties via de app-rol en bewijst dat de ene niets van de andere ziet of kan wijzigen, in elke tabel; controleert ook dat elke tabel met `org_id` RLS heeft (bewaakt toekomstige migraties).
+- `internal/signing`: canonieke JSON, ondertekenen, domeinscheiding, en controle van het testvectorbestand (actueel én onafhankelijk nagerekend).
+- `cmd/api/openapi_test.go`: elke operatie heeft precies één eigenaar-tag, unieke operationId's, alle `$ref`'s bestaan.
+
+## Afspraken voor domeinpakketten
+
+1. **Eén ingang:** `func Register(mux *http.ServeMux, d *app.Deps)`. `cmd/api/main.go` roept die al aan; je hoeft geen gedeelde bestanden te wijzigen.
+2. **Routes** met Go-patronen en de helpers uit `app.Deps`:
+
+   ```go
+   mux.Handle("GET /v1/clients/{clientId}", d.Staff(getClient))         // iedere medewerker
+   mux.Handle("PATCH /v1/clients/{clientId}", d.Writer(updateClient))   // admin en begeleider
+   mux.Handle("PUT /v1/ai/settings", d.Admin(updateAISettings))         // alleen admin
+   mux.Handle("POST /v1/device/events", d.Device(postEvents))           // apparaattoken
+   ```
+
+3. **Database alleen via `db.WithOrgTx`** met `auth.MustFromContext(ctx).Scope()`. Zet `org_id` ook expliciet in elke `INSERT`. Zonder scope ziet de app-rol niets.
+4. **Fouten** als `*httpx.Error` teruggeven (`httpx.NotFound(…)`, `httpx.Validation(…)`); meldingen in gewoon Nederlands. Een rij van een andere organisatie is voor de API "niet gevonden".
+5. **Schema wijzigen** = een nieuw migratiebestand (`0002_…sql`), nooit een bestaand bestand aanpassen. Nieuwe tabel met `org_id`: RLS aan en beleid erbij, anders faalt de RLS-test.
+6. **Tests** met `testdb.New(t)` (en `TestMain` met `testdb.Main`). Nooit echte AI-aanroepen: gebruik nep-clients en opgenomen fixtures.
+7. **Privacy:** log geen bodies, tokens of inhoud van gesprekken. `httpx.AccessLog` logt alleen methode, pad, status en duur.
+
+## Hosting (doel, niet uitgerold)
+
+Het beoogde doel is Azure: de API als container in Azure Container Apps, de web-app in Azure Static Web Apps en PostgreSQL Flexible Server. Er is nog niets uitgerold en er zijn geen infra-bestanden.
