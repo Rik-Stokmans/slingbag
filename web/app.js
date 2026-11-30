@@ -889,34 +889,19 @@ async function loadCloud() {
   if (c.laatste_fout) rows.push(`Laatste fout (${time(c.laatste_fout.tijd)}): ${c.laatste_fout.melding}`);
   rows.push(`Live-verbinding: ${c.websocket.verbonden ? "verbonden" : c.websocket.melding}`);
   rows.push(`Bluetooth (${c.bluetooth_naam}): ${c.bluetooth.melding}`);
-  if (c.koppelmodus) rows.push(c.koppelmodus_tot ? `Koppelmodus tot ${time(c.koppelmodus_tot)}` : "Koppelmodus (niet gekoppeld)");
+  if (c.koppelmodus) rows.push(`Koppelmodus tot ${time(c.koppelmodus_tot)}${c.koppelmodus_reden === "eerste_start" ? " (eerste start)" : ""}`);
+  else rows.push("Geen koppelmodus: koppelen en ontkoppelen kan na geel en blauw 5 seconden op de slingbag.");
+  if (c.ontwikkelsleutels) rows.push(`Ontwikkelsleutels: ${c.ontwikkelsleutels}`);
   rows.push(`Cloud-API: ${c.api_adres || "nog niet ingesteld"} · sleutel ${c.vingerafdruk}${c.ontwikkelmodus ? " · ontwikkelmodus" : ""}`);
   if (c.gekoppeld && c.transcripten_delen) rows.push("Gesprekstekst delen staat aan (ingesteld door de zorgorganisatie).");
   if (c.quarantaine) rows.push(`${c.quarantaine} logboekregel(s) geweigerd door de cloud; bewaard op de slingbag.`);
   $("#cloud-gegevens").replaceChildren(...rows.map((r) => h("p", { class: "muted" }, r)));
   $("#cloud-koppelen").classList.toggle("hidden", c.gekoppeld && !c.ingetrokken);
   $("#cloud-sync").disabled = !c.gekoppeld;
-  $("#cloud-ontkoppel").disabled = !c.gekoppeld;
+  $("#cloud-ontkoppel").disabled = !c.gekoppeld || (!c.koppelmodus && !c.ingetrokken);
   // Koppelmodus start op de slingbag zelf; alleen in de simulatie (zonder knoppen) via de app.
   $("#cloud-koppelmodus").classList.toggle("hidden", !c.koppelmodus_via_app);
 }
-
-function renderCloudKeys() {
-  const keys = config.cloud?.extra_sleutels || [];
-  $("#cloud-sleutels").replaceChildren(...keys.map((k, i) => h("div", { class: "row" },
-    h("span", { class: "small" }, `${k.key_id} · ${k.public_key.slice(0, 10)}…`),
-    h("button", { class: "small danger", onclick: () => { keys.splice(i, 1); renderCloudKeys(); markDirty(); } }, "✕"))));
-}
-
-$("#cloud-sleutel-toevoegen").addEventListener("click", () => {
-  const key_id = $("#cloud-sleutel-id").value.trim();
-  const public_key = $("#cloud-sleutel").value.trim();
-  if (!key_id || public_key.length !== 43) return toast("Vul een key_id en een publieke sleutel van 43 tekens in.", true);
-  config.cloud.extra_sleutels.push({ key_id, public_key });
-  $("#cloud-sleutel-id").value = $("#cloud-sleutel").value = "";
-  renderCloudKeys();
-  markDirty();
-});
 
 $("#cloud-koppel").addEventListener("click", async (e) => {
   if (JSON.stringify(config.cloud) !== JSON.stringify(savedConfig.cloud)) return toast("Sla eerst de cloudinstellingen op.", true);
@@ -988,7 +973,6 @@ async function init(fetchConfig = true) {
   renderSettings(voices);
   renderSpeaker();
   renderLive();
-  renderCloudKeys();
   await renderHelpSettings();
   loadCloud();
   markDirty();

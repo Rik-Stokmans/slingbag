@@ -58,6 +58,7 @@ type TestVectors struct {
 	EventBatch      SignedVec         `json:"event_batch"`
 	RelayToken      SignedVec         `json:"relay_token"`
 	DeviceReport    SignedVec         `json:"device_report"`
+	EventAck        SignedVec         `json:"event_ack"`
 	// DeviceReports zijn de drie soorten rapport precies zoals de Pi ze maakt (body met "t", zoals
 	// over bluetooth en de WebSocket); zo testen Go en Python tegen dezelfde bytes.
 	DeviceReports []SignedVec `json:"device_reports"`
@@ -216,7 +217,7 @@ func BuildTestVectors() (TestVectors, error) {
 			"settings": DomainSettings, "command": DomainCommand, "challenge": DomainChallenge,
 			"device_auth": DomainDeviceAuth, "device_token": DomainDeviceToken,
 			"pairing_claim": DomainPairingClaim, "event_batch": DomainEventBatch, "relay": DomainRelay,
-			"device_report": DomainDeviceReport,
+			"device_report": DomainDeviceReport, "event_ack": DomainEventAck,
 		},
 		Keys: map[string]KeyVec{
 			"cloud":  keyVec(TestCloudSeed, TestCloudKeyID),
@@ -349,6 +350,13 @@ func BuildTestVectors() (TestVectors, error) {
 		return v, err
 	}
 	if v.DeviceReport, err = signedVec(DomainDeviceReport, "device", report); err != nil {
+		return v, err
+	}
+	ack, err := cloud.SignEventAck(EventAck{DeviceID: TestDeviceID, AckSeq: 103, TS: "2026-11-30T13:02:15Z"})
+	if err != nil {
+		return v, err
+	}
+	if v.EventAck, err = signedVec(DomainEventAck, "cloud", ack); err != nil {
 		return v, err
 	}
 	for _, r := range TestDeviceReports {

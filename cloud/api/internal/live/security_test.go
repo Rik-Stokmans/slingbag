@@ -2,7 +2,9 @@ package live_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,4 +103,37 @@ func TestRelayRevokedDevice(t *testing.T) {
 	if string(rec.Status) != "null" {
 		t.Fatalf("status van een ontkoppeld apparaat is bewaard: %s", rec.Status)
 	}
+}
+
+// Een ondertekende status met een tijd ver in de toekomst blokkeerde eerder elke latere status
+// (die gold dan als "verouderd"). Nu weigert de API een tijd die meer dan 5 minuten voorloopt,
+// via de telefoon en over de WebSocket, en komen latere echte statussen gewoon binnen.
+func TestStatusFromTheFutureRefused(t *testing.T) {
+	env := devicestest.New(t)
+	org := devicestest.SeedOrg(t, env.DB, "linde")
+	dev := env.Pair(t, org, devicestest.NewDeviceKey(t))
+	begeleider := env.Token(t, org, "begeleider")
+	statusPath := "/v1/relay/devices/" + dev.ID + "/status"
+
+	future := dev.ReportAt(t, signing.ReportStatus, status("pauze"), time.Now().Add(24*time.Hour))
+	env.Do(t, "POST", statusPath, begeleider, future).Expect(t, http.StatusUnprocessableEntity)
+	// Net binnen de marge (klokverschil van een paar minuten) mag wel.
+	soon := dev.ReportAt(t, signing.ReportStatus, status("pauze"), time.Now().Add(4*time.Minute))
+	env.Do(t, "POST", statusPath, begeleider, soon).Expect(t, http.StatusNoContent)
+
+	// Over de WebSocket: geweigerd met een foutmelding, en de bewaarde status blijft de vorige.
+	pi := dialDevice(t, env, dev.Token)
+	send(t, pi, map[string]any{"t": "report",
+		"report": json.RawMessage(dev.ReportAt(t, signing.ReportStatus, status("begeleiding"), time.Now().Add(time.Hour)))})
+	if m := read(t, pi, "fout"); !strings.Contains(m.str("message"), "toekomst") {
+		t.Fatalf("melding: %v", m)
+	}
+	var rec live.StatusRecord
+	env.Do(t, "GET", "/v1/devices/"+dev.ID+"/status", begeleider, nil).Expect(t, http.StatusOK).JSON(t, &rec)
+	if !strings.Contains(string(rec.Status), `"pauze"`) {
+		t.Fatalf("status uit de toekomst is bewaard: %s", rec.Status)
+	}
+	// Een latere echte status (na de vorige) komt gewoon binnen.
+	later := dev.ReportAt(t, signing.ReportStatus, status("rust"), time.Now().Add(4*time.Minute+30*time.Second))
+	env.Do(t, "POST", statusPath, begeleider, later).Expect(t, http.StatusNoContent)
 }

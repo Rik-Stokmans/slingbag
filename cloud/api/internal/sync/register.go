@@ -333,6 +333,19 @@ func (s *Service) deviceEvents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	return s.writeBatchResult(w, id.DeviceID, res)
+}
+
+// writeBatchResult ondertekent de ack_seq (domein slingbag/event-ack/v1) en schrijft het antwoord.
+// Via de telefoon geeft die de bevestiging ongewijzigd aan de Pi; een telefoon kan geen hogere
+// ack_seq verzinnen zonder dat de handtekening breekt.
+func (s *Service) writeBatchResult(w http.ResponseWriter, deviceID string, res BatchResult) error {
+	ack, err := s.d.Signer.SignEventAck(signing.EventAck{DeviceID: deviceID, AckSeq: res.AckSeq,
+		TS: signing.FormatTime(s.d.Now())})
+	if err != nil {
+		return err
+	}
+	res.Ack = ack
 	httpx.WriteJSON(w, http.StatusOK, res)
 	return nil
 }
@@ -373,8 +386,7 @@ func (s *Service) relayEvents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	httpx.WriteJSON(w, http.StatusOK, res)
-	return nil
+	return s.writeBatchResult(w, deviceID, res)
 }
 
 func (s *Service) relayAck(w http.ResponseWriter, r *http.Request) error {

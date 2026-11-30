@@ -9,6 +9,7 @@
     "device_auth": "slingbag/device-auth/v1",
     "device_report": "slingbag/device-report/v1",
     "device_token": "slingbag/device-token/v1",
+    "event_ack": "slingbag/event-ack/v1",
     "event_batch": "slingbag/events/v1",
     "pairing_claim": "slingbag/pairing-claim/v1",
     "relay": "slingbag/relay/v1",
@@ -390,6 +391,20 @@
     "unsigned_canonical": "{\"body\":{\"errors\":[],\"result\":\"toegepast\",\"version\":42},\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"kind\":\"settings_result\",\"ts\":\"2026-11-30T09:16:05Z\"}",
     "signing_input_hex": "736c696e676261672f6465766963652d7265706f72742f76310a7b22626f6479223a7b226572726f7273223a5b5d2c22726573756c74223a22746f65676570617374222c2276657273696f6e223a34327d2c226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c226b696e64223a2273657474696e67735f726573756c74222c227473223a22323032362d31312d33305430393a31363a30355a227d",
     "signature": "dAdGb0eoIjJwGJsQ9fISNOC3YkcubdLuNlDpx1mEklPPKxwtbozhBXUQ-MKPo1hvCtBk-R7Por2xfLYWGh9IDA"
+  },
+  "event_ack": {
+    "domain": "slingbag/event-ack/v1",
+    "signed_by": "cloud",
+    "message": {
+      "ack_seq": 103,
+      "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+      "key_id": "cloud-test-1",
+      "signature": "o-W_9R3zk_vfnuBMUxYBbJZqNWBP9W3u2KK3Oyl313uFgYlGwC0KiShRl-N9qzPhP1TlHzTefmYx9g2ZrsprDQ",
+      "ts": "2026-11-30T13:02:15Z"
+    },
+    "unsigned_canonical": "{\"ack_seq\":103,\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"key_id\":\"cloud-test-1\",\"ts\":\"2026-11-30T13:02:15Z\"}",
+    "signing_input_hex": "736c696e676261672f6576656e742d61636b2f76310a7b2261636b5f736571223a3130332c226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c226b65795f6964223a22636c6f75642d746573742d31222c227473223a22323032362d31312d33305431333a30323a31355a227d",
+    "signature": "o-W_9R3zk_vfnuBMUxYBbJZqNWBP9W3u2KK3Oyl313uFgYlGwC0KiShRl-N9qzPhP1TlHzTefmYx9g2ZrsprDQ"
   },
   "device_reports": [
     {

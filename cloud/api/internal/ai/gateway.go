@@ -534,6 +534,10 @@ func (s *Service) speech(w http.ResponseWriter, r *http.Request) error {
 		return upstreamError(err)
 	}
 	defer resp.Body.Close()
+	// Het spraakeindpunt geeft alleen audio terug, zonder kosten. Zodra de aanbieder het verzoek
+	// heeft aangenomen telt de geschatte prijs per teken mee in ai_usage (en dus in het budget),
+	// ook als de verbinding met de Pi halverwege wegvalt.
+	rec.CostUSD = s.speechCost(rec.Characters)
 	w.Header().Set("Content-Type", "audio/pcm")
 	w.WriteHeader(http.StatusOK)
 	rc := http.NewResponseController(w)

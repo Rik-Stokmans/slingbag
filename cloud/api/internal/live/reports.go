@@ -46,9 +46,18 @@ func verifyReport(ctx context.Context, tx pgx.Tx, deviceID string, raw []byte, k
 	return rep, nil
 }
 
-// statusFromReport leest de status uit een gecontroleerd rapport.
-func statusFromReport(rep signing.DeviceReport) (DeviceStatus, time.Time, error) {
+// MaxStatusAhead is hoever de tijd van een statusrapport voor mag lopen op de klok van de server.
+// Een status met een tijd ver in de toekomst zou elke latere, echte status als "verouderd"
+// laten weigeren (storeStatus bewaart alleen nieuwere rapporten).
+const MaxStatusAhead = 5 * time.Minute
+
+// statusFromReport leest de status uit een gecontroleerd rapport en weigert een rapport waarvan
+// de tijd meer dan MaxStatusAhead voorloopt op now (de klok van de server).
+func statusFromReport(rep signing.DeviceReport, now time.Time) (DeviceStatus, time.Time, error) {
 	ts, _ := signing.ParseTime(rep.TS)
+	if ts.After(now.Add(MaxStatusAhead)) {
+		return DeviceStatus{}, ts, errors.New("de tijd van het rapport ligt meer dan 5 minuten in de toekomst; controleer de klok van de slingbag")
+	}
 	s, err := ParseStatus(rep.Body)
 	return s, ts, err
 }

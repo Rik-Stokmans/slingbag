@@ -1,5 +1,5 @@
 {
-  "beschrijving": "Publieke Ed25519-sleutels van het slingbag-platform die deze softwareversie vertrouwt, en de bekende API-adressen. Een nieuwe sleutel komt eerst via een software-update in deze lijst; daarna gaat de cloud ermee ondertekenen (docs/protocol.md, paragraaf 2.3). Er is nog geen productiesleutel: voor ontwikkelen voeg je de sleutel van je eigen API toe in de app (Cloud, Ontwikkelen).",
+  "beschrijving": "Publieke Ed25519-sleutels van het slingbag-platform die deze softwareversie vertrouwt, en de bekende API-adressen. Een nieuwe sleutel komt eerst via een software-update in deze lijst; daarna gaat de cloud ermee ondertekenen (docs/protocol.md, paragraaf 2.3). Er is nog geen productiesleutel: voor ontwikkelen start je de slingbag met --cloud-ontwikkelsleutels <bestand> (zelfde vorm als dit bestand, chmod 600, van root of de dienst). Via de app of een instellingenpakket kan geen sleutel worden toegevoegd.",
   "keys": [],
   "api_bases": []
 }

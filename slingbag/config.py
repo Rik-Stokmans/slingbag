@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import re
 import threading
 from pathlib import Path
 
 from .texts import DEFAULT_TEXTS
+
+log = logging.getLogger(__name__)
 
 DEFAULT_CONFIG = {
     "versie": 1,
@@ -103,8 +106,8 @@ DEFAULT_CONFIG = {
         # Adres van de cloud-API, alleen voor ontwikkelen: telt alleen mee als de dienst met
         # --cloud-ontwikkelen is gestart. Anders gelden de adressen uit slingbag/cloud_keys.json.
         "api_adres": "",
-        # Alleen voor ontwikkelen: extra vertrouwde publieke cloudsleutels [{"key_id", "public_key"}].
-        "extra_sleutels": [],
+        # Vertrouwde cloudsleutels staan hier bewust niet: die komen alleen uit slingbag/cloud_keys.json
+        # en (met --cloud-ontwikkelsleutels) uit een ontwikkelbestand dat alleen root of de dienst kan lezen.
         # Hulpknop via de AI-gateway van de cloud zodra de slingbag gekoppeld is (standaard). Is de
         # gateway onbereikbaar en staat er een eigen OpenRouter-sleutel op de Pi, dan rechtstreeks.
         "hulpknop_via_cloud": True,
@@ -126,8 +129,6 @@ _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 _TOPIC = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _MAC = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
-_KEY_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-_B64URL_KEY = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _URL = re.compile(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?(/[A-Za-z0-9._~/-]*)?$")
 _MODEL = re.compile(r"^[a-z0-9~][a-z0-9._~:/-]{2,99}$")
 LAMPJE = ("normaal", "discreet", "uit")
@@ -242,6 +243,9 @@ def migrate(config: dict) -> dict:
         config["profiel"] = profile["id"]
     config.pop("knopuitleg", None)
     tijden.pop("antwoord_wachttijd_s", None)
+    # 0.6.0 (tweede beveiligingsreview): vertrouwde cloudsleutels horen niet in config.json (iedereen op het netwerk kon ze zetten).
+    if isinstance(config.get("cloud"), dict) and config["cloud"].pop("extra_sleutels", None):
+        log.warning("cloud.extra_sleutels uit config.json verwijderd: gebruik --cloud-ontwikkelsleutels.")
     for profile in config["profielen"]:
         if isinstance(profile, dict):
             profile.setdefault("spreekpauze_s", None)
@@ -364,15 +368,8 @@ def _validate_cloud(cloud, errors: list[str]) -> None:
     address = cloud.get("api_adres")
     if not isinstance(address, str) or (address and (len(address) > 200 or not _URL.match(address))):
         errors.append("Cloud: het API-adres moet leeg zijn of beginnen met https:// (of http:// om te ontwikkelen).")
-    keys = cloud.get("extra_sleutels")
-    if not isinstance(keys, list) or len(keys) > 10:
-        errors.append("Cloud: extra sleutels moeten een lijst van hooguit 10 zijn.")
-        return
-    for index, key in enumerate(keys, start=1):
-        if (not isinstance(key, dict) or not isinstance(key.get("key_id"), str) or not _KEY_ID.match(key["key_id"])
-                or not isinstance(key.get("public_key"), str) or not _B64URL_KEY.match(key["public_key"])):
-            errors.append(f"Cloud: extra sleutel {index} heeft geen geldige key_id en publieke sleutel "
-                          "(32 bytes, base64url).")
+    if "extra_sleutels" in cloud:
+        errors.append("Cloud: vertrouwde cloudsleutels kun je niet in de instellingen zetten.")
 
 
 def _validate_speaker(speaker, errors: list[str]) -> None:

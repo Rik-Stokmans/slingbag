@@ -285,6 +285,10 @@ func TestVectorsIndependently(t *testing.T) {
 	check("events", v.EventBatch, device)
 	check("relay", v.RelayToken, cloud)
 	check("device_report", v.DeviceReport, device)
+	check("event_ack", v.EventAck, cloud)
+	if v.Domains["event_ack"] != "slingbag/event-ack/v1" {
+		t.Errorf("domein event_ack: %q", v.Domains["event_ack"])
+	}
 	if v.Domains["device_report"] != "slingbag/device-report/v1" {
 		t.Errorf("domein device_report: %q", v.Domains["device_report"])
 	}
@@ -315,6 +319,9 @@ func TestVectorsIndependently(t *testing.T) {
 	}
 	if err := VerifyEventBatch(device, v.EventBatch.Message); err != nil {
 		t.Errorf("events: %v", err)
+	}
+	if a, err := VerifyEventAck(keys, v.EventAck.Message, TestDeviceID); err != nil || a.AckSeq != 103 {
+		t.Errorf("gebeurtenisbevestiging: %v", err)
 	}
 	var resp ChallengeResponse
 	if err := json.Unmarshal(v.Challenge.Response, &resp); err != nil {
@@ -359,5 +366,34 @@ func TestRelayToken(t *testing.T) {
 	}
 	if _, err := VerifyRelayToken(keys, raw, "d1", "log", now.Add(time.Hour)); !errors.Is(err, ErrExpired) {
 		t.Fatalf("verlopen: %v", err)
+	}
+}
+
+func TestEventAck(t *testing.T) {
+	s := newSigner(t)
+	keys := KeySet{"k1": s.Public()}
+	ack, err := s.SignEventAck(EventAck{DeviceID: "d1", AckSeq: 7, TS: "2026-11-30T09:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(ack)
+	if a, err := VerifyEventAck(keys, raw, "d1"); err != nil || a.AckSeq != 7 || a.KeyID != "k1" {
+		t.Fatalf("geldige bevestiging: %+v %v", a, err)
+	}
+	if _, err := VerifyEventAck(keys, raw, "d2"); !errors.Is(err, ErrWrongDevice) {
+		t.Fatalf("ander apparaat: %v", err)
+	}
+	// Een hogere ack_seq (de telefoon die de outbox wil leegmaken) breekt de handtekening.
+	forged := ack
+	forged.AckSeq = 500
+	raw, _ = json.Marshal(forged)
+	if _, err := VerifyEventAck(keys, raw, "d1"); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("aangepaste ack_seq: %v", err)
+	}
+	// Dezelfde bytes met een ander domein (bijvoorbeeld als relaytoken) zijn niet geldig.
+	sig, _ := SignObject(s.Key, DomainRelay, EventAck{DeviceID: "d1", AckSeq: 500, TS: "2026-11-30T09:00:00Z", KeyID: "k1"})
+	raw, _ = json.Marshal(EventAck{DeviceID: "d1", AckSeq: 500, TS: "2026-11-30T09:00:00Z", KeyID: "k1", Signature: sig})
+	if _, err := VerifyEventAck(keys, raw, "d1"); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("ander domein: %v", err)
 	}
 }

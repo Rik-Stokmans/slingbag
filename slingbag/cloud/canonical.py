@@ -25,6 +25,7 @@ DOMAINS = {
     "event_batch": "slingbag/events/v1",
     "relay": "slingbag/relay/v1",
     "device_report": "slingbag/device-report/v1",
+    "event_ack": "slingbag/event-ack/v1",
 }
 
 

@@ -4,7 +4,7 @@
 // Alleen een begeleider of beheerder mag doorgeven; de app maakt de brug voor andere rollen niet aan.
 import { errorMessage, type ApiClient, type Schemas } from "../api/client";
 import type { SlingbagConnection } from "./connection";
-import type { Notification, SettingsVersion } from "./protocol";
+import type { LogRequest, Notification, SettingsVersion } from "./protocol";
 
 export type BridgeLogKind = "info" | "ok" | "fout";
 
@@ -62,6 +62,8 @@ export class Bridge {
   private queue: Promise<unknown> = Promise.resolve();
   /** Laatste ack_seq van de cloud; de volgende leesronde begint daar (8.5). */
   private lastAck = 0;
+  /** Laatste ondertekende bevestiging van de cloud; gaat ongewijzigd mee naar de slingbag (8.5). */
+  private lastAckToken: Schemas["EventAck"] | null = null;
   readonly log: BridgeLogEntry[] = [];
   /** Status doorgeven aan de cloud (kan de gebruiker uitzetten). */
   forwardStatus = true;
@@ -253,7 +255,10 @@ export class Bridge {
 
     for (let round = 0; round < maxRounds; round++) {
       const relay_token = await this.getRelayToken();
-      await this.conn.send("logboek", { after_seq: afterSeq, max: this.logBatchSize, relay_token });
+      const request: LogRequest = { after_seq: afterSeq, max: this.logBatchSize, relay_token };
+      // De slingbag wist pas na een door de cloud ondertekende bevestiging; de cursor alleen is niet genoeg.
+      if (this.lastAckToken) request.ack = this.lastAckToken;
+      await this.conn.send("logboek", request);
       const text = await this.conn.readText("logboek");
       if (text === null) break;
       const batch = JSON.parse(text) as Schemas["SignedEventBatch"];
@@ -271,6 +276,7 @@ export class Bridge {
       total.accepted += data.accepted;
       total.duplicates += data.duplicates;
       total.ackSeq = data.ack_seq;
+      if (data.ack) this.lastAckToken = data.ack;
       this.note("ok", `${batch.events.length} gebeurtenissen doorgegeven (${data.accepted} nieuw, ${data.duplicates} dubbel).`);
       if (data.ack_seq <= afterSeq) {
         // Geen voortgang: de cloud mist eerdere gebeurtenissen die de slingbag niet meer heeft.

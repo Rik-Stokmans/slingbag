@@ -535,8 +535,17 @@ func TestSpeechAndFillers(t *testing.T) {
 		call.Body["model"] != config.DefaultTTSModel || call.Body["speed"] != 0.9 {
 		t.Fatalf("upstream-body: %v", call.Body)
 	}
-	if u := w.usage(t); len(u) != 1 || u[0].Purpose != PurposeFiller || *u[0].Chars != 14 || u[0].Status != StatusOK {
+	// Spraak kost ook geld: het eindpunt geeft geen kosten terug, dus telt de gateway de schatting
+	// per teken (standaard 15 dollar per miljoen tekens) mee. Eerder stond hier 0.
+	if u := w.usage(t); len(u) != 1 || u[0].Purpose != PurposeFiller || *u[0].Chars != 14 || u[0].Status != StatusOK ||
+		u[0].Cost != 0.00021 {
 		t.Fatalf("kosten: %+v", u)
+	}
+	if got := speechPrice(func(string) string { return "4.5" }); got != 4.5 {
+		t.Fatalf("AI_SPEECH_USD_PER_1M_CHARS: %v", got)
+	}
+	if got := speechPrice(func(string) string { return "-1" }); got != DefaultSpeechUSDPerMChar {
+		t.Fatalf("ongeldige prijs: %v", got)
 	}
 	if rec := w.do(t, "POST", "/v1/device/ai/speech", w.devToken, map[string]any{"input": "x", "speed": 2}); rec.Code != 422 {
 		t.Fatalf("snelheid: %d", rec.Code)

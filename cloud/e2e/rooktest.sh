@@ -78,9 +78,20 @@ echo "== Gesimuleerde slingbag starten (poort $PIPORT, zonder eigen OpenRouter-s
 # Nep-Piper met een leeg stemmodel: de slingbag doorloopt zijn gewone flow met stille spraak.
 mkdir -p "$WORK/pi" "$WORK/stemmen"
 for voice in nl_NL-pim-medium en_US-lessac-medium; do : >"$WORK/stemmen/$voice.onnx"; done
-# --cloud-ontwikkelen: alleen dan telt het API-adres uit de instellingen (deze lokale API); een echte
-# slingbag kent alleen de adressen uit slingbag/cloud_keys.json.
-(cd "$ROOT" && exec env -u OPENROUTER_API_KEY "$PYTHON" -m slingbag --simulatie --cloud-ontwikkelen --data "$WORK/pi" \
+# De slingbag vertrouwt de sleutel en het adres van deze lokale API alleen via een ontwikkelbestand
+# (--cloud-ontwikkelsleutels, chmod 600). Een echte slingbag kent alleen slingbag/cloud_keys.json;
+# via de lokale app of een instellingenpakket kan niemand een sleutel toevoegen.
+(umask 077 && cd "$ROOT" && "$PYTHON" - "$SIGNING_KEY" "http://127.0.0.1:$APIPORT" >"$WORK/ontwikkelsleutels.json" <<'PY'
+import json, sys
+from slingbag.cloud import ed25519
+from slingbag.cloud.canonical import b64url
+seed, base = bytes.fromhex(sys.argv[1]), sys.argv[2]
+print(json.dumps({"keys": [{"key_id": "rooktest-1", "public_key": b64url(ed25519.public_key(seed))}], "api_bases": [base]}))
+PY
+)
+chmod 600 "$WORK/ontwikkelsleutels.json"
+(cd "$ROOT" && exec env -u OPENROUTER_API_KEY "$PYTHON" -m slingbag --simulatie \
+  --cloud-ontwikkelsleutels "$WORK/ontwikkelsleutels.json" --data "$WORK/pi" \
   --piper "$ROOT/cloud/e2e/nep-piper" --stemmen "$WORK/stemmen" \
   --host 127.0.0.1 --poort "$PIPORT" --microfoon geen >"$WORK/pi.log" 2>&1) &
 PI_PID=$!

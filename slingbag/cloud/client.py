@@ -238,8 +238,8 @@ class CloudClient:
         resp = self.call("POST", "/v1/device/events", batch, timeout=30)
         self._raise_for(resp, "Gebeurtenissen versturen")
         data = resp.json()
-        if not isinstance(data, dict) or not isinstance(data.get("ack_seq"), int):
-            raise CloudError("De cloud gaf geen geldige ack_seq terug.")
+        if not isinstance(data, dict) or not isinstance(data.get("ack"), dict):
+            raise CloudError("De cloud gaf geen ondertekende bevestiging (ack) terug.")
         return data
 
     def post_transcript(self, body: dict) -> int:

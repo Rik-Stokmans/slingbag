@@ -219,7 +219,7 @@ func (a *api) relayStatus(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return reportError(err)
 		}
-		s, ts, err := statusFromReport(rep)
+		s, ts, err := statusFromReport(rep, a.hub.now())
 		if err != nil {
 			return httpx.Validation(map[string]string{"status": err.Error()})
 		}

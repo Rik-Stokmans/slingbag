@@ -428,3 +428,55 @@ func SignEventBatch(deviceKey ed25519.PrivateKey, batch json.RawMessage) (string
 func VerifyEventBatch(devicePub ed25519.PublicKey, raw []byte) error {
 	return VerifyObject(devicePub, DomainEventBatch, raw)
 }
+
+// --- bevestiging van gebeurtenissen ---------------------------------------------------------------
+
+// EventAck is de door de cloud ondertekende bevestiging van een gebeurtenissenbatch: alles t/m
+// AckSeq staat in de cloud. De Pi haalt gebeurtenissen pas uit zijn outbox na zo'n bevestiging,
+// ook als die via de telefoon binnenkomt; zo kan een telefoon de outbox niet leegmaken zonder af te
+// leveren (docs/protocol.md, 6.2 en 8.5).
+type EventAck struct {
+	DeviceID  string `json:"device_id"`
+	AckSeq    int64  `json:"ack_seq"`
+	TS        string `json:"ts"`
+	KeyID     string `json:"key_id"`
+	Signature string `json:"signature,omitempty"`
+}
+
+// SignEventAck vult key_id en signature in.
+func (s Signer) SignEventAck(a EventAck) (EventAck, error) {
+	a.KeyID = s.KeyID
+	a.Signature = ""
+	sig, err := SignObject(s.Key, DomainEventAck, a)
+	if err != nil {
+		return a, err
+	}
+	a.Signature = sig
+	return a, nil
+}
+
+// VerifyEventAck controleert een bevestiging zoals de Pi dat doet: handtekening, apparaat en een
+// niet-negatieve ack_seq.
+func VerifyEventAck(keys KeySet, raw []byte, deviceID string) (EventAck, error) {
+	var a EventAck
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return a, ErrMalformed
+	}
+	pub, err := keys.lookup(a.KeyID)
+	if err != nil {
+		return a, err
+	}
+	if err := VerifyObject(pub, DomainEventAck, raw); err != nil {
+		return a, err
+	}
+	if a.DeviceID != deviceID {
+		return a, ErrWrongDevice
+	}
+	if a.AckSeq < 0 {
+		return a, ErrMalformed
+	}
+	if _, err := ParseTime(a.TS); err != nil {
+		return a, ErrMalformed
+	}
+	return a, nil
+}

@@ -15,6 +15,15 @@ cloudadres uit de vertrouwde lijst van de software (``slingbag/cloud_keys.json``
 instellingen telt alleen mee als de dienst is gestart met ``--cloud-ontwikkelen`` (of
 ``SLINGBAG_CLOUD_ONTWIKKELEN=1``); dat kan de lokale app niet aanzetten.
 
+Koppelmodus is er alleen na het knopgebaar op de slingbag zelf (geel en blauw 5 seconden) of in de
+eerste 10 minuten na de allereerste start, zolang er nog nooit gekoppeld is. Niet gekoppeld zijn is
+geen koppelmodus. Eén controle (``require_pairing_mode``) geldt voor koppelen, setup via bluetooth of
+de hotspot en ontkoppelen in de lokale app; alleen een slingbag die de cloud al heeft ingetrokken mag
+zonder koppelmodus zijn eigen koppeling opruimen.
+
+Gebeurtenissen gaan pas uit de outbox na een door de cloud ondertekende bevestiging (``ack``), of die
+nu rechtstreeks binnenkomt of via de telefoon.
+
 De telefoon is daarbij alleen een doorgeefluik: wat hij aanlevert gaat door precies dezelfde
 controles als wat de Pi zelf van de cloud haalt.
 
@@ -46,8 +55,8 @@ from .canonical import DOMAINS
 from .identity import DeviceIdentity, SignatureError, TrustStore
 from .protocol import (MAX_BATCH_BYTES, MAX_BATCH_EVENTS, ProtocolError, check_claim_result, device_report,
                        event_batch, local_iso, local_iso_from_text, logbook_event, merge_payload, pairing_claim,
-                       parse_utc, scrub_names, status_message, summary_event, verify_command, verify_package,
-                       verify_relay_token)
+                       parse_utc, scrub_names, status_message, summary_event, verify_command, verify_event_ack,
+                       verify_package, verify_relay_token)
 from .store import CloudStore, command_keep_s
 
 log = logging.getLogger(__name__)
@@ -122,7 +131,7 @@ class CloudSync:
     def __init__(self, service, data_dir: Path, settings: Callable[[], dict], transport=None,
                  clock: Callable[[], float] = time.time, clock_synced: Callable[[], bool] = ntp_synchronised,
                  wifi: WifiManager | None = None, release_keys: Path | None = None, developer: bool = False,
-                 monotonic: Callable[[], float] = time.monotonic):
+                 monotonic: Callable[[], float] = time.monotonic, developer_keys: Path | None = None):
         self.service = service
         self.settings = settings  # geeft config["cloud"]
         self.clock = clock
@@ -132,9 +141,13 @@ class CloudSync:
         self.clock_synced = clock_synced
         self.wifi = wifi or WifiManager()
         self.store = CloudStore(data_dir)
-        self.identity = DeviceIdentity(Path(data_dir) / "geheim" / "apparaat.key")
+        key_path = Path(data_dir) / "geheim" / "apparaat.key"
+        first_start = not key_path.exists() and self.store.get("eerste_start") is None
+        self.identity = DeviceIdentity(key_path)
+        # Vertrouwde sleutels: alleen de release en (met --cloud-ontwikkelsleutels) het ontwikkelbestand.
+        # Nooit iets uit config.json: dat kan de lokale app (en een pakket) veranderen.
         kwargs = {"release_path": release_keys} if release_keys else {}
-        self.trust = TrustStore(extra=lambda: self.settings().get("extra_sleutels") or [], **kwargs)
+        self.trust = TrustStore(developer_keys=developer_keys, **kwargs)
         self.client = CloudClient(self.identity, self.trust, self.store.pairing, transport, clock, __version__)
         self.live = None   # LiveChannel, gezet door de service als websockets beschikbaar is
         self.ble = None    # BleGatt, gezet door de service als bluetooth beschikbaar is
@@ -146,11 +159,13 @@ class CloudSync:
         self._apply_lock = threading.Lock()
         self._command_lock = threading.Lock()
         self._summary_lock = threading.Lock()
-        self._pairing_until = 0.0
+        self._pairing_until: float | None = None   # monotone klok; None = geen koppelmodus
+        self._pairing_reason = ""
         self._pending_relay_claim = False
         self._setup_state: dict = {"t": "setup", "stage": None, "message": ""}
         self._setup_busy = threading.Lock()
         self._thread: threading.Thread | None = None
+        self._first_start(first_start)
 
     # --- levenscyclus ---------------------------------------------------------------------
 
@@ -281,16 +296,46 @@ class CloudSync:
         """Koppelen mag alleen in koppelmodus en niet terwijl de slingbag al gekoppeld is."""
         if self.paired():
             raise ProtocolError("De slingbag is al gekoppeld. Ontkoppel eerst in de lokale app.", "al_gekoppeld")
-        if not self.pairing_mode():
-            raise ProtocolError("Koppelen kan alleen in de koppelmodus.", "niet_toegestaan")
+        self.require_pairing_mode("Koppelen")
+
+    def _first_start(self, first_start: bool) -> None:
+        """Eerste venster: 10 minuten koppelmodus na de allereerste start, als er nog nooit gekoppeld is.
+
+        "Allereerste start" betekent: de apparaatsleutel bestond nog niet en de koppelstore heeft nog
+        nooit een start gezien. Een herstart, of een slingbag die al eens gekoppeld was, krijgt dit
+        venster niet; dan is het knopgebaar nodig.
+        """
+        if self.paired():
+            self.store.set("ooit_gekoppeld", True)
+        if self.store.get("eerste_start") is None:
+            self.store.set("eerste_start", local_iso(datetime.now()))
+            if first_start and not self.store.get("ooit_gekoppeld"):
+                self._pairing_until = self.monotonic() + PAIRING_MODE_S
+                self._pairing_reason = "eerste_start"
+                log.info("Eerste start: 10 minuten koppelmodus.")
 
     def pairing_mode(self) -> bool:
-        return not self.paired() or self.clock() < self._pairing_until
+        """Alleen na het knopgebaar of in het eerste venster, en hooguit 10 minuten."""
+        return self._pairing_until is not None and self.monotonic() < self._pairing_until
+
+    def pairing_mode_left(self) -> float:
+        return max(0.0, self._pairing_until - self.monotonic()) if self.pairing_mode() else 0.0
+
+    def require_pairing_mode(self, action: str = "Dit") -> None:
+        """De ene controle voor koppelen, setup (bluetooth en hotspot) en ontkoppelen in de lokale app."""
+        if not self.pairing_mode():
+            raise ProtocolError(f"{action} kan alleen in de koppelmodus. Houd op de slingbag geel en blauw samen "
+                                "5 seconden vast.", "niet_toegestaan")
 
     def start_pairing_mode(self) -> None:
         """Koppelmodus voor 10 minuten (knopgebaar geel + blauw op de slingbag zelf)."""
-        self._pairing_until = self.clock() + PAIRING_MODE_S
+        self._pairing_until = self.monotonic() + PAIRING_MODE_S
+        self._pairing_reason = "knopgebaar"
         self._log_event("koppelmodus", "10 minuten")
+
+    def _end_pairing_mode(self) -> None:
+        self._pairing_until = None
+        self._pairing_reason = ""
 
     def claim_message(self, code: str) -> dict:
         return pairing_claim(self.identity, code, __version__)
@@ -308,8 +353,9 @@ class CloudSync:
 
     def pair_from_result(self, result) -> dict:
         """Koppelantwoord dat de telefoon heeft doorgegeven (``claim_result`` via bluetooth)."""
-        if not self._pending_relay_claim or not self.pairing_mode():
+        if not self._pending_relay_claim:
             raise ProtocolError("Er loopt geen koppelverzoek via de telefoon.", "niet_toegestaan")
+        self.require_pairing_mode("Koppelen")
         self.check_can_pair()
         base = self.check_api_base(None)
         pairing = self._finish_pairing(result, base)
@@ -323,7 +369,8 @@ class CloudSync:
         pairing = {**checked, "gekoppeld_op": local_iso(datetime.now())}
         self.client.forget_token()
         self.store.set_pairing(pairing)
-        self._pairing_until = 0.0
+        self.store.set("ooit_gekoppeld", True)
+        self._end_pairing_mode()
         self._log_event("cloud_gekoppeld", f"apparaat {checked['device_id'][:8]}")
         self.sync_now()
         if self.live:
@@ -333,10 +380,16 @@ class CloudSync:
     def unpair(self) -> bool:
         """Ontkoppelt. Met internet hoort de cloud het meteen (``POST /v1/device/unpair``); daarna lokaal.
 
+        Alleen in koppelmodus (dezelfde controle als koppelen): anders kan iemand op het netwerk de
+        slingbag ontkoppelen. Heeft de cloud de slingbag al ingetrokken, dan mag het opruimen ook zonder
+        koppelmodus; opnieuw koppelen vraagt daarna wel weer koppelmodus. Gooit ``ProtocolError``.
+
         Gebeurtenissen die nog niet verstuurd zijn, vervallen. Geeft terug of de cloud het weet.
         """
         if not self.paired():
             return False
+        if not self.revoked():
+            self.require_pairing_mode("Ontkoppelen")
         told = False
         if self.enabled() and not self.revoked():
             try:
@@ -534,7 +587,11 @@ class CloudSync:
                 self._rejected(events, exc)
                 continue
             accepted += int(result.get("accepted", 0))
-            ack_seq = int(result["ack_seq"])
+            # Alleen een door de cloud ondertekende bevestiging haalt iets uit de outbox.
+            try:
+                ack_seq = verify_event_ack(result.get("ack"), self.trust, device_id)
+            except ProtocolError as exc:
+                raise CloudError(f"De bevestiging van de cloud klopt niet: {exc}") from exc
             self._acknowledged(ack_seq)
             if ack_seq < events[-1]["seq"]:
                 # De cloud mist eerdere gebeurtenissen of weigert iets: later opnieuw.
@@ -626,8 +683,14 @@ class CloudSync:
                 raise CloudHTTPError(status, f"Transcriptie versturen: de cloud gaf {status}.")
         return sent
 
-    def relay_batch(self, after_seq, max_events, relay_token) -> dict:
-        """Ondertekende batch voor de telefoon (logboek via bluetooth, 8.5)."""
+    def relay_batch(self, after_seq, max_events, relay_token, ack=None) -> dict:
+        """Ondertekende batch voor de telefoon (logboek via bluetooth, 8.5).
+
+        ``after_seq`` kiest alleen welke gebeurtenissen klaargezet worden. Uit de outbox gaat pas iets
+        met ``ack``: de door de cloud ondertekende bevestiging van de vorige ronde, ongewijzigd
+        doorgegeven door de telefoon. Een telefoon met een relaytoken kan de outbox dus niet leegmaken
+        zonder af te leveren.
+        """
         device_id = self.store.device_id()
         if not device_id:
             raise ProtocolError("De slingbag is niet gekoppeld.", "niet_toegestaan")
@@ -638,8 +701,8 @@ class CloudSync:
             raise ProtocolError("after_seq moet een geheel getal zijn.")
         if isinstance(max_events, bool) or not isinstance(max_events, int) or max_events < 1:
             max_events = 200
-        # De cursor van de telefoon is de ack_seq van de cloud: alles t/m die seq is daar binnen.
-        self._acknowledged(after_seq)
+        if ack is not None:
+            self._acknowledged(verify_event_ack(ack, self.trust, device_id))
         events = self.store.pending(after_seq, min(max_events, MAX_BATCH_EVENTS), RELAY_MAX_BYTES - 512)
         return event_batch(device_id, events, self.identity)
 
@@ -780,8 +843,7 @@ class CloudSync:
         """
         if not isinstance(message, dict) or message.get("t") != "setup":
             raise ProtocolError("Onbekend setupbericht.")
-        if not self.pairing_mode():
-            raise ProtocolError("Setup kan alleen in de koppelmodus.", "niet_toegestaan")
+        self.require_pairing_mode("Setup")
         wifi, code = message.get("wifi"), message.get("claim_code")
         if wifi is not None and (not isinstance(wifi, dict) or not isinstance(wifi.get("ssid"), str)):
             raise ProtocolError("Wifigegevens zijn ongeldig.")
@@ -856,8 +918,10 @@ class CloudSync:
             "quarantaine": len(self.store.quarantined()) if pairing else 0,
             "transcripten_delen": self.sharing_transcripts(),
             "transcripten_wachtend": self.store.transcript_count() if pairing else 0,
-            "koppelmodus_tot": (local_iso(datetime.fromtimestamp(self._pairing_until))
-                                if self.paired() and self._pairing_until > self.clock() else None),
+            "koppelmodus_tot": (local_iso(datetime.fromtimestamp(time.time() + self.pairing_mode_left()))
+                                if self.pairing_mode() else None),
+            "koppelmodus_reden": self._pairing_reason if self.pairing_mode() else None,
+            "ontwikkelsleutels": self.trust.developer_message or None,
             "vingerafdruk": self.identity.fingerprint,
             "bluetooth_naam": self.identity.ble_name,
             "websocket": self.live.describe() if self.live else {"beschikbaar": False, "verbonden": False,

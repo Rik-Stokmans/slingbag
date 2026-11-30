@@ -127,7 +127,9 @@ class CloudStore:
                 self._db.execute("INSERT OR REPLACE INTO seq_marks(device_id, next_seq) VALUES(?, ?)",
                                  (device_id, json.loads(row[0]) if row else 1))
             self._db.execute("DELETE FROM outbox")
-            self._db.execute("DELETE FROM kv")
+            # De sync begint opnieuw, maar wat over de levensloop van de slingbag gaat blijft staan:
+            # wanneer hij voor het eerst startte en of hij ooit gekoppeld was (eerste venster koppelmodus).
+            self._db.execute("DELETE FROM kv WHERE key NOT IN ('eerste_start', 'ooit_gekoppeld')")
             self._db.execute("DELETE FROM opdrachten")
             self._db.execute("DELETE FROM quarantaine")
             self._db.execute("DELETE FROM transcripten")

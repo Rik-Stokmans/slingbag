@@ -11,6 +11,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/signing"
 )
 
 // Grenzen van een gebeurtenissenbatch (docs/protocol.md, 6.2).
@@ -66,11 +68,13 @@ type EventBatch struct {
 	Signature string  `json:"signature,omitempty"`
 }
 
-// BatchResult is het antwoord (EventBatchResult).
+// BatchResult is het antwoord (EventBatchResult). Ack is dezelfde ack_seq, ondertekend door de cloud:
+// alleen daarop haalt de Pi gebeurtenissen uit zijn outbox (docs/protocol.md, 6.2).
 type BatchResult struct {
-	Accepted   int   `json:"accepted"`
-	Duplicates int   `json:"duplicates"`
-	AckSeq     int64 `json:"ack_seq"`
+	Accepted   int              `json:"accepted"`
+	Duplicates int              `json:"duplicates"`
+	AckSeq     int64            `json:"ack_seq"`
+	Ack        signing.EventAck `json:"ack"`
 }
 
 // ParseBatch leest een batch streng: onbekende velden (ook in summary) worden geweigerd.

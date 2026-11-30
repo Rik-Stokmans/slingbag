@@ -29,6 +29,20 @@ _ITEM_ID = re.compile(r"^[a-f0-9]{8}$")
 _CONVERSATION_ID = re.compile(r"^\d{8}-\d{6}$")
 MAX_UPLOAD = 15 * 1024 * 1024
 PAIRING_MODE_HINT = "Koppelen kan alleen in de koppelmodus. Houd op de slingbag geel en blauw samen 5 seconden vast."
+# Velden over vertrouwde cloudsleutels: die bestaan niet in config.json en de lokale app kan ze niet
+# zetten. Vertrouwen komt alleen uit slingbag/cloud_keys.json en het ontwikkelbestand van de dienst.
+TRUST_FIELDS = ("extra_sleutels", "sleutels", "cloud_keys", "vertrouwde_sleutels", "ontwikkelsleutels")
+
+
+def _trust_fields(config) -> list[str]:
+    """Namen van velden over vertrouwde sleutels in een config uit de app (op het hoogste niveau en in cloud)."""
+    found = []
+    if isinstance(config, dict):
+        found += [k for k in TRUST_FIELDS if k in config]
+        cloud = config.get("cloud")
+        if isinstance(cloud, dict):
+            found += [f"cloud.{k}" for k in TRUST_FIELDS if k in cloud]
+    return found
 
 
 def _check_setup(message: dict) -> None:
@@ -78,8 +92,15 @@ def create_app(service) -> Flask:
 
     @app.put("/api/config")
     def put_config():
+        config = request.get_json(force=True)
+        trust = _trust_fields(config)
+        if trust:
+            # Geweigerd, niet stil genegeerd: zo ziet ook een ontwikkelaar meteen dat dit niet meer kan.
+            return error("Vertrouwde cloudsleutels kun je niet via de app instellen.", 422,
+                         fouten=[f"{name}: niet toegestaan. Vertrouwde sleutels komen alleen uit de software "
+                                 "(of het ontwikkelbestand van de dienst)." for name in trust])
         try:
-            service.config_store.save(request.get_json(force=True))
+            service.config_store.save(config)
         except ConfigError as exc:
             return error("De instellingen zijn niet opgeslagen.", 422, fouten=exc.errors)
         service.config_saved()
@@ -410,7 +431,13 @@ def create_app(service) -> Flask:
 
     @app.post("/api/cloud/ontkoppelen")
     def cloud_unpair():
-        told = service.cloud.unpair()
+        """Ontkoppelen kan alleen in koppelmodus (dezelfde controle als koppelen), zodat iemand op het
+        netwerk de slingbag niet kan ontkoppelen en daarna aan een eigen cloud koppelen. Heeft de cloud
+        de slingbag al ingetrokken, dan mag opruimen ook zonder koppelmodus."""
+        try:
+            told = service.cloud.unpair()
+        except ProtocolError as exc:
+            return error(str(exc), 403)
         return jsonify({**cloud_overview_json(), "cloud_ingelicht": told})
 
     @app.post("/api/cloud/sync")

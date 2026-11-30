@@ -37,7 +37,8 @@ def backends():
 
 @pytest.fixture
 def trust(tmp_path):
-    return TrustStore(release_path=tmp_path / "geen.json", extra=lambda: TRUSTED)
+    from cloud_fake import trust_file
+    return TrustStore(release_path=trust_file(tmp_path / "keys.json"))
 
 
 @pytest.fixture
@@ -314,11 +315,10 @@ def test_opdracht_zonder_gesynchroniseerde_klok(trust):
     ("profiel", {"profiel": "rustig"}, True), ("profiel", {"profiel": "Rustig!"}, False),
     ("uitnodigen", {"activiteit": "koffie"}, True), ("stop", {}, True), ("herstart", {}, False),
 ])
-def test_argumenten_van_opdrachten(command, args, ok):
+def test_argumenten_van_opdrachten(command, args, ok, trust):
     from cloud_fake import FakeCloud
     cloud = FakeCloud(clock=lambda: 1_800_000_000)
     token = cloud.command(DEVICE_ID, command, args)
-    trust = TrustStore(release_path="/niet/bestaand", extra=lambda: TRUSTED)
     if ok:
         verify_command(token, trust, DEVICE_ID, 1_800_000_010, True, None)
     else:

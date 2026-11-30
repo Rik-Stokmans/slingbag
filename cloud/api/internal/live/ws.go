@@ -127,7 +127,7 @@ func (h *Hub) handleReport(c *deviceConn, raw []byte) {
 				refused = "Status geweigerd: de handtekening klopt niet."
 				return nil
 			}
-			s, ts, err := statusFromReport(rep)
+			s, ts, err := statusFromReport(rep, h.now())
 			if err != nil {
 				refused = "Status geweigerd: " + err.Error()
 				return nil

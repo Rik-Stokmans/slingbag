@@ -15,13 +15,14 @@ Het contract staat in [`openapi.yaml`](openapi.yaml) (OpenAPI 3.1) en is leidend
 | `migrations/0001_schema.sql` | Volledig schema voor alle domeinen, met RLS op elke tabel van een organisatie. `0009_trends_planner.sql` voegt een functie toe waarmee de planner van de weekoverzichten de actieve organisaties vindt. |
 | `migrations/0002_beveiliging_transcripten.sql` | Na de beveiligingsreview: mislukte pogingen per koppelcode (na 5 verbrand), tijdstip van de laatste ondertekende status, `zdr_only` instelbaar, en opt-in transcripties (`clients.transcripten_delen`, `organisations.transcript_bewaartermijn_dagen`, tabel `conversation_transcripts` met een strenger RLS-beleid en een opruimfunctie). |
 | `migrations/0020_org_sjablonen_clienten.sql` | Concepten van sjablonen, spreekpauze per profiel en het koppelen van uitnodigingen bij de eerste login. |
+| `migrations/0021_transcripten_intrekken.sql` | Functie `slingbag_delete_client_transcripts`: zet een admin `transcripten_delen` uit, dan verdwijnen de transcripties van die cliënt (alleen als admin, binnen de eigen organisatie; de app-rol zelf heeft geen DELETE-recht). |
 | `internal/org` | Werkt en is getest: organisatie, locaties, medewerkers met uitnodigingen en rollen, auditlog (zie [`internal/org/README.md`](internal/org/README.md)). |
 | `internal/templates` | Werkt en is getest: sjablonen, concepten en onveranderlijke versies. |
 | `internal/clients` | Werkt en is getest: cliënten, activiteiten vastgepind op een sjabloonversie met aanpassingen en bijwerken (samenvoegen per stap), profielen, planning; lezen komt in het auditlog. |
 | `internal/devices` | Werkt en is getest: koppelcodes, koppelen, challenge-response met apparaattokens, apparaatbeheer en ontkoppelen. |
-| `internal/sync` | Werkt en is getest: instellingenpakketten bouwen, valideren en ondertekenen (gelijk aan de testvector), ophalen met versie of ETag, bevestigen met een door het apparaat ondertekend rapport, gebeurtenissen en gesprekssamenvattingen, relay via de telefoon (alleen admin en begeleider), opt-in transcripties met bewaartermijn en auditregel bij elk lezen. |
-| `internal/live` | Werkt en is getest: WebSockets voor apparaten en medewerkers, live-opdrachten met ondertekende tokens, status en bevestigingen alleen als ondertekend apparaatrapport, volume-opdracht ook bij de cliënt bewaard, LISTEN/NOTIFY tussen instanties. |
-| `internal/ai` | Werkt en is getest (tegen een nep-OpenRouter): AI-gateway voor de hulpknop (gesprek als stream, transcriptie, spraak, geheugen, vulzinnen), modellen per organisatie, `zdr_only` per organisatie, kosten per aanroep, maandbudget (de hulpknop gaat altijd door), limiet per apparaat. |
+| `internal/sync` | Werkt en is getest: instellingenpakketten bouwen, valideren en ondertekenen (gelijk aan de testvector), ophalen met versie of ETag, bevestigen met een door het apparaat ondertekend rapport, gebeurtenissen en gesprekssamenvattingen met een door de cloud ondertekende bevestiging (`slingbag/event-ack/v1`, rechtstreeks en via de relay), relay via de telefoon (alleen admin en begeleider), opt-in transcripties met bewaartermijn en auditregel bij elk lezen; delen uitzetten verwijdert de bestaande transcripties (met auditregel) en een gearchiveerde cliënt krijgt geen transcripties meer. |
+| `internal/live` | Werkt en is getest: WebSockets voor apparaten en medewerkers, live-opdrachten met ondertekende tokens, status en bevestigingen alleen als ondertekend apparaatrapport (een status met een tijd meer dan 5 minuten in de toekomst wordt geweigerd), volume-opdracht ook bij de cliënt bewaard, LISTEN/NOTIFY tussen instanties. |
+| `internal/ai` | Werkt en is getest (tegen een nep-OpenRouter): AI-gateway voor de hulpknop (gesprek als stream, transcriptie, spraak, geheugen, vulzinnen), modellen per organisatie, `zdr_only` per organisatie, kosten per aanroep (spraak als schatting per teken), maandbudget (de hulpknop gaat altijd door), limiet per apparaat. |
 | `internal/trends` | Werkt en is getest (met een nep-model): aggregaten per cliënt en organisatie, AI-weekoverzicht met controle van elke uitspraak, planner, vraagbox met vijf vaste querytools, teksten van het apparaat alleen afgebakend in prompts, stopt bij een bereikt maandbudget. Ziet nooit transcripties. |
 
 ## Mappen
@@ -97,6 +98,7 @@ Dit maakt zo nodig de organisatie, de medewerker en het lidmaatschap aan en geef
 | `TRUSTED_PROXY_HOPS` | `1` | Aantal vertrouwde proxy's vóór de API. Het IP-adres van de aanvrager is de zoveelste waarde van rechts in `X-Forwarded-For`; wat de aanvrager zelf links toevoegt, telt niet. |
 | `REPORT_TIMEZONE` | `Europe/Amsterdam` | Tijdzone voor dagen, uren en weken in trends en kostenoverzichten. |
 | `AI_DEVICE_RATE_PER_MIN`, `AI_DEVICE_BURST` | `60`, `20` | Limiet op AI-verzoeken per apparaat (per API-instantie). |
+| `AI_SPEECH_USD_PER_1M_CHARS` | `15` | Geschatte prijs van tekst naar spraak per miljoen tekens; telt mee in `ai_usage` en het maandbudget, omdat het spraakeindpunt zelf geen kosten teruggeeft. Zet dit op de prijs van het gekozen spraakmodel. |
 | `USD_EUR_RATE` | `0.92` | Koers van dollar naar euro voor het AI-maandbudget (OpenRouter rekent in dollars). Is het budget van een organisatie bereikt, dan stoppen alleen de vraagbox en de weekoverzichten (402); de hulpknop gaat door met de header `X-Slingbag-Budget: overschreden`. |
 | `AI_FILLER_DELAY_MS` | `1200` | Na zoveel ms zonder antwoord speelt de Pi een vulzin. |
 | `TRENDS_MAX_TOOL_STEPS` | `6` | Harde grens op modelaanroepen per vraag in de vraagbox (hooguit 10). |
@@ -144,6 +146,19 @@ Belangrijke tests:
 5. **Schema wijzigen** = een nieuw migratiebestand (`0002_…sql`), nooit een bestaand bestand aanpassen. Nieuwe tabel met `org_id`: RLS aan en beleid erbij, anders faalt de RLS-test.
 6. **Tests** met `testdb.New(t)` (en `TestMain` met `testdb.Main`). Nooit echte AI-aanroepen: gebruik nep-clients en opgenomen fixtures.
 7. **Privacy:** log geen bodies, tokens of inhoud van gesprekken. `httpx.AccessLog` logt alleen methode, pad, status en duur.
+
+## Bewuste keuzes en restrisico's (beveiliging)
+
+**Pogingenlimiet op `/v1/pairing/claim` en `/v1/device/auth/*` per instantie.** De token bucket per IP-adres (`internal/devices/ratelimit.go`, 10 koppelpogingen en 30 authenticatiepogingen per minuut) staat in het geheugen van elke API-instantie. Met meerdere replica's krijgt een aanvaller dus het aantal replica's keer zoveel pogingen. Dat is bewust niet naar PostgreSQL verplaatst, omdat de limiet hier geen beveiligingsgrens is:
+
+- **Koppelcodes raden**: een code heeft 8 tekens uit 32 (2^40 mogelijkheden) en is 15 minuten geldig. Zelfs met 10 replica's en 1000 IP-adressen zijn dat hooguit 1,5 miljoen pogingen per codeduur, een kans van ongeveer 1 op 700.000 per actieve code. Fout bewijs of hergebruik van een bestaande code telt bovendien in de database (`slingbag_pairing_failed`): na 5 keer verbrandt de code voor alle instanties samen.
+- **Apparaatauthenticatie**: een apparaattoken krijg je alleen met een geldige handtekening van de privésleutel van het apparaat over een door de cloud ondertekende uitdaging die 60 seconden geldig is. Raden helpt niet; de limiet beschermt alleen tegen onnodige belasting. Ook het onthouden van gebruikte uitdagingen is per instantie: een herhaling op een andere instantie binnen 60 seconden vraagt een afgeluisterd antwoord, en dat gaat alleen over TLS.
+
+Wordt het aantal replica's ooit groot (Container Apps schaalt nu tot een vast maximum), dan is een tabel met tellers per IP-adres en minuut de logische volgende stap.
+
+**Prompt-injectie via teksten van de slingbag.** Samenvattingen en herhaalde vragen komen van het apparaat en kunnen tekst van de cliënt bevatten. Voor de weekoverzichten en de vraagbox gaan ze alleen afgebakend tussen `<apparaattekst>` en `</apparaattekst>` naar het model, met de instructie dat het daarin geen opdrachten volgt; een afsluitende markering in de tekst zelf wordt onschadelijk gemaakt, en elk getal in een weekoverzicht wordt nagerekend tegen de database (`numbersBacked`). Dat verkleint het risico, maar haalt het niet weg: een taalmodel kan zich nog steeds door zo'n tekst laten sturen, bijvoorbeeld in de formulering van een overzicht. Het model heeft geen schrijfacties en alleen vijf vaste leestools binnen de eigen organisatie, dus de schade blijft beperkt tot een misleidende tekst voor een medewerker. Medewerkers lezen een AI-overzicht daarom als signaal, niet als feit; dat staat ook onder elk antwoord.
+
+**Spraakkosten zijn een schatting.** `/v1/device/ai/speech` geeft alleen audio terug, zonder kosten. De gateway telt daarom `AI_SPEECH_USD_PER_1M_CHARS` (standaard 15 dollar per miljoen tekens) mee in `ai_usage`. Zet die waarde op de prijs van het gekozen spraakmodel; anders wijkt het maandbudget af.
 
 ## Hosting (doel, niet uitgerold)
 

@@ -309,11 +309,16 @@ export class SimulatedSlingbag implements BleLink {
     }
     const afterSeq = Number(message.after_seq ?? 0);
     const max = Math.max(1, Math.min(500, Number(message.max ?? 200)));
-    // Bevestigd door de cloud (cursor): uit de outbox.
-    this.outbox = this.outbox.filter((e) => e.seq > afterSeq);
+    // Alleen een bevestiging van de cloud (ondertekend, voor dit apparaat) haalt iets uit de outbox;
+    // de cursor van de telefoon niet. Echte handtekeningen controleert de simulator niet.
+    const ack = message.ack as Schemas["EventAck"] | undefined;
+    if (ack?.signature && ack.device_id === this.deviceId && Number.isInteger(ack.ack_seq)) {
+      this.outbox = this.outbox.filter((e) => e.seq > ack.ack_seq);
+    }
     const events: Event[] = [];
     let size = 0;
     for (const event of this.outbox) {
+      if (event.seq <= afterSeq) continue;
       const length = JSON.stringify(event).length;
       if (events.length >= max || size + length > 15 * 1024) break;
       events.push(event);

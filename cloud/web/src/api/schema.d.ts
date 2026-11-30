@@ -2180,8 +2180,24 @@ export interface components {
         EventBatchResult: {
             accepted: number;
             duplicates: number;
-            /** @description Hoogste aaneengesloten ontvangen seq; alles t/m deze mag het apparaat wissen. */
+            /** @description Hoogste aaneengesloten ontvangen seq (ter informatie: het apparaat wist alleen op `ack`). */
             ack_seq: number;
+            ack: components["schemas"]["EventAck"];
+        };
+        /**
+         * @description Door de cloud ondertekende bevestiging, domein `slingbag/event-ack/v1` (canonieke JSON zonder
+         *     `signature`, docs/protocol.md 6.2). Alles t/m `ack_seq` staat in de cloud. Het apparaat haalt
+         *     gebeurtenissen pas uit zijn outbox na een geldige bevestiging; de telefoon geeft hem bij relay
+         *     ongewijzigd door aan de slingbag. Zie de testvector `event_ack`.
+         */
+        EventAck: {
+            /** Format: uuid */
+            device_id: string;
+            ack_seq: number;
+            /** @description Tijd van de cloud: RFC 3339 in UTC, hele seconden, met Z. */
+            ts: string;
+            key_id: string;
+            signature: string;
         };
         StoredEvent: components["schemas"]["Event"] & {
             /** Format: uuid */

@@ -2774,11 +2774,27 @@ components:
           required: [signature]
     EventBatchResult:
       type: object
-      required: [accepted, duplicates, ack_seq]
+      required: [accepted, duplicates, ack_seq, ack]
       properties:
         accepted: { type: integer }
         duplicates: { type: integer }
-        ack_seq: { type: integer, description: Hoogste aaneengesloten ontvangen seq; alles t/m deze mag het apparaat wissen. }
+        ack_seq: { type: integer, description: "Hoogste aaneengesloten ontvangen seq (ter informatie: het apparaat wist alleen op `ack`)." }
+        ack: { $ref: "#/components/schemas/EventAck" }
+    EventAck:
+      type: object
+      description: |
+        Door de cloud ondertekende bevestiging, domein `slingbag/event-ack/v1` (canonieke JSON zonder
+        `signature`, docs/protocol.md 6.2). Alles t/m `ack_seq` staat in de cloud. Het apparaat haalt
+        gebeurtenissen pas uit zijn outbox na een geldige bevestiging; de telefoon geeft hem bij relay
+        ongewijzigd door aan de slingbag. Zie de testvector `event_ack`.
+      required: [device_id, ack_seq, ts, key_id, signature]
+      additionalProperties: false
+      properties:
+        device_id: { type: string, format: uuid }
+        ack_seq: { type: integer, minimum: 0 }
+        ts: { type: string, description: "Tijd van de cloud: RFC 3339 in UTC, hele seconden, met Z." }
+        key_id: { type: string }
+        signature: { type: string }
     StoredEvent:
       allOf:
         - $ref: "#/components/schemas/Event"

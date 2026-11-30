@@ -456,7 +456,19 @@ func setTranscripts(ctx context.Context, tx pgx.Tx, id string, on bool) error {
 	if on {
 		action = "client.transcripten_delen_aan"
 	}
-	return org.Audit(ctx, tx, action, "client", id, map[string]any{"transcripten_delen": on})
+	if err := org.Audit(ctx, tx, action, "client", id, map[string]any{"transcripten_delen": on}); err != nil {
+		return err
+	}
+	if on {
+		return nil
+	}
+	// Toestemming ingetrokken: ook wat al in de cloud staat verdwijnt, met een eigen auditregel
+	// (alleen het aantal, nooit inhoud). De functie controleert zelf organisatie en rol admin.
+	var removed int
+	if err := tx.QueryRow(ctx, `SELECT slingbag_delete_client_transcripts($1)`, id).Scan(&removed); err != nil {
+		return err
+	}
+	return org.Audit(ctx, tx, "client.transcripten_verwijderd", "client", id, map[string]any{"verwijderd": removed})
 }
 
 func archiveClient(d *app.Deps) httpx.HandlerFunc {

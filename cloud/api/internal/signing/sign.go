@@ -23,6 +23,7 @@ const (
 	DomainEventBatch   = "slingbag/events/v1"
 	DomainRelay        = "slingbag/relay/v1"
 	DomainDeviceReport = "slingbag/device-report/v1"
+	DomainEventAck     = "slingbag/event-ack/v1"
 )
 
 // SignatureField is het veld dat bij ondertekenen en controleren wordt weggelaten.

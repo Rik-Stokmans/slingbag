@@ -138,10 +138,10 @@ func (s *Service) uploadTranscript(w http.ResponseWriter, r *http.Request) error
 	created := false
 	err = s.transcriptTx(r, func(tx pgx.Tx) error {
 		var clientID *string
-		var enabled *bool
-		err := tx.QueryRow(r.Context(), `SELECT d.client_id::text, c.transcripten_delen
+		var enabled, archived *bool
+		err := tx.QueryRow(r.Context(), `SELECT d.client_id::text, c.transcripten_delen, c.archived_at IS NOT NULL
 			FROM devices d LEFT JOIN clients c ON c.id = d.client_id
-			WHERE d.id = $1 AND d.revoked_at IS NULL FOR SHARE OF d`, id.DeviceID).Scan(&clientID, &enabled)
+			WHERE d.id = $1 AND d.revoked_at IS NULL FOR SHARE OF d`, id.DeviceID).Scan(&clientID, &enabled, &archived)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.Forbidden("Dit apparaat is ontkoppeld.")
 		}
@@ -150,6 +150,10 @@ func (s *Service) uploadTranscript(w http.ResponseWriter, r *http.Request) error
 		}
 		if clientID == nil {
 			return httpx.Conflict("Dit apparaat hoort nog niet bij een cliënt.")
+		}
+		// Een gearchiveerde cliënt krijgt geen nieuwe gegevens meer, ook geen transcripties.
+		if archived != nil && *archived {
+			return httpx.Forbidden("Deze cliënt is gearchiveerd. Er worden geen transcripties meer bewaard.")
 		}
 		// De vlag telt op het moment van ontvangen, niet toen het gesprek plaatsvond.
 		if enabled == nil || !*enabled {

@@ -21,7 +21,7 @@ from slingbag.cloud.protocol import ProtocolError
 from slingbag.cloud.sync import WifiManager, backoff_delay
 from slingbag.openrouter import AIUnavailable
 
-from cloud_fake import BASE, TRUSTED, VECTORS, FakeCloud
+from cloud_fake import BASE, TRUSTED, VECTORS, FakeCloud, trust_file
 from test_hulpknop import wait_until
 from test_sprint3 import FakeEngine
 
@@ -59,11 +59,12 @@ def env(tmp_path):
     runner = Runner()
     service = SlingbagService(tmp_path / "data", tmp_path / "stemmen", simulate=True, cloud_transport=cloud,
                               cloud_options={"clock_synced": lambda: True, "wifi": WifiManager(runner),
-                                             "developer": True})
+                                             "developer": True,
+                                             "release_keys": trust_file(tmp_path / "cloud_keys.json", bases=())})
     service.speech.engine = Engine()
     service.audio.play = lambda *a, **k: None
     service.audio.set_volume = lambda v: None
-    service.config_store.update(lambda c: c["cloud"].update(extra_sleutels=TRUSTED, api_adres=BASE))
+    service.config_store.update(lambda c: c["cloud"].update(api_adres=BASE))
     service.start(cloud=False)
 
     class Env:
@@ -93,6 +94,10 @@ def test_koppelen_met_code_en_ontkoppelen(env):
     pairing = json.loads((env.service.data_dir / "cloud.json").read_text())
     assert pairing["device_id"] == device_id and pairing["api_base"] == BASE
     assert "geheim" not in json.dumps(pairing) and not env.sync.pairing_mode()
+    # Ontkoppelen kan alleen in koppelmodus (knopgebaar op de slingbag).
+    with pytest.raises(ProtocolError):
+        env.sync.unpair()
+    env.service.pairing_gesture()
     # De code is eenmalig. Ontkoppelen met internet meldt het ook aan de cloud.
     assert env.sync.unpair() is True and env.cloud.unpaired == [device_id]
     assert not env.sync.paired() and not (env.service.data_dir / "cloud.json").exists()
@@ -107,8 +112,10 @@ def test_koppelen_zonder_cloudadres(env):
         env.sync.pair("K7QM-4R9X")
 
 
-def test_koppelen_weigert_cloud_zonder_vertrouwde_sleutel(env):
-    env.service.config_store.update(lambda c: c["cloud"].update(extra_sleutels=[]))
+def test_koppelen_weigert_cloud_zonder_vertrouwde_sleutel(env, tmp_path):
+    from slingbag.cloud.identity import TrustStore
+
+    env.sync.trust = TrustStore(release_path=trust_file(tmp_path / "leeg.json", keys=[]))
     with pytest.raises(ProtocolError) as exc:
         env.sync.pair("K7QM-4R9X")
     assert exc.value.code == "niet_toegestaan" and not env.sync.paired()
@@ -494,8 +501,11 @@ def test_bluetooth_instellingen_opdracht_en_logboek(env):
     assert ed25519.verify(public, signing_input(DOMAINS["event_batch"], batch), b64url_decode(batch["signature"]))
     seqs = [e["seq"] for e in batch["events"]]
     assert seqs[0] == 1 and seqs == sorted(seqs)
-    # Volgende ronde met de cursor van de cloud: de Pi haalt bevestigde gebeurtenissen uit de outbox.
-    phone.write(LOG, {"after_seq": seqs[-1], "max": 200, "relay_token": env.cloud.relay_token(device_id)})
+    # De telefoon geeft de batch aan de cloud en krijgt een door de cloud ondertekende bevestiging.
+    result = env.cloud.relay_events(batch)
+    # Volgende ronde met de cursor én die bevestiging: pas dan haalt de Pi gebeurtenissen uit de outbox.
+    phone.write(LOG, {"after_seq": seqs[-1], "max": 200, "relay_token": env.cloud.relay_token(device_id),
+                      "ack": result["ack"]})
     rest = phone.read(LOG)
     assert all(e["seq"] > seqs[-1] for e in rest["events"])
     assert env.sync.store.get("ack_seq") == seqs[-1]
@@ -598,6 +608,7 @@ def test_hulpknop_via_de_ai_gateway(env):
     assert service.ai.route() == "direct"
     service.config_store.update(lambda c: c["cloud"].update(hulpknop_via_cloud=True))
     assert service.ai.route() == "cloud"
+    env.service.pairing_gesture()
     env.sync.unpair()
     assert service.ai.route() == "direct"
     with pytest.raises(AIUnavailable):
@@ -641,7 +652,7 @@ def test_api_cloudkaart_en_koppelpagina(env):
     response = client.post("/api/cloud/setup", json={"wifi": {"ssid": "Thuis", "password": "wachtwoord1"}})
     assert response.status_code == 202
     assert wait_until(lambda: client.get("/api/cloud/setup").get_json()["stage"] == "wifi_ok")
-    assert client.post("/api/cloud/ontkoppelen").get_json()["gekoppeld"] is False
+    assert client.post("/api/cloud/ontkoppelen").get_json()["gekoppeld"] is False  # koppelmodus staat nog aan
 
 
 def test_hotspot_koppelen_zonder_internet_meldt_fout(env):
@@ -679,11 +690,12 @@ def test_cloudinstellingen_valideren():
     config = copy.deepcopy(DEFAULT_CONFIG)
     assert validate(config) == []
     config["cloud"]["api_adres"] = "ftp://x"
-    config["cloud"]["extra_sleutels"] = [{"key_id": "a", "public_key": "kort"}]
+    config["cloud"]["extra_sleutels"] = TRUSTED  # vertrouwde sleutels horen nooit in config.json
     config["cloud"]["bluetooth"] = "ja"
     errors = validate(config)
     assert len(errors) == 3
-    config["cloud"].update(api_adres="http://192.168.1.20:8080", bluetooth=True, extra_sleutels=TRUSTED)
+    config["cloud"].update(api_adres="http://192.168.1.20:8080", bluetooth=True)
+    del config["cloud"]["extra_sleutels"]
     assert validate(config) == []
 
 

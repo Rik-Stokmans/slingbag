@@ -18,8 +18,11 @@ de eerste fout stopt de test met exitcode 1.
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
+import shutil
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -132,8 +135,8 @@ class Device:
         self.identity = DeviceIdentity(key)
         self.device_id = device_id
         pairing = {"device_id": device_id, "api_base": api_base}
-        self.client = CloudClient(self.identity, TrustStore(extra=lambda: [cloud_key]), lambda: pairing,
-                                  software="rooktest")
+        self.client = CloudClient(self.identity, TrustStore(release_path=keys_file(cloud_key, api_base)),
+                                  lambda: pairing, software="rooktest")
 
     def report(self, kind: str, body: dict, ts: str | None = None) -> dict:
         from slingbag.cloud.canonical import DOMAINS
@@ -149,6 +152,16 @@ class Device:
         status, headers = resp.status, getattr(resp, "headers", {})
         resp.close()
         return status, payload, headers
+
+
+def keys_file(cloud_key: dict, api_base: str) -> Path:
+    """Tijdelijke sleutellijst (vorm van slingbag/cloud_keys.json) met de sleutel van deze lokale API."""
+    folder = Path(tempfile.mkdtemp(prefix="rooktest-sleutels-"))
+    atexit.register(shutil.rmtree, folder, True)
+    path = folder / "cloud_keys.json"
+    path.write_text(json.dumps({"keys": [cloud_key], "api_bases": [api_base]}), encoding="utf-8")
+    path.chmod(0o600)
+    return path
 
 
 def help_conversation(pi: "Http", ai_requests, question: str = "Welke dag is het vandaag?") -> list:
@@ -335,10 +348,20 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
     def pairing():
         _, code = api.call("POST", f"/v1/clients/{ctx['client']}/pairing-codes", token=ctx["staff"])
         ctx["code"] = code["code"]
-        # De slingbag vertrouwt in dev de sleutel van deze lokale API en kent het API-adres.
+        # De slingbag vertrouwt de sleutel van deze lokale API alleen via het ontwikkelbestand waarmee
+        # rooktest.sh hem startte (--cloud-ontwikkelsleutels, chmod 600). Via de lokale app kan dat niet.
+        _, ov = pi.call("GET", "/api/cloud")
+        check([k["key_id"] for k in ov["sleutels"]] == [ctx["cloud_key"]["key_id"]], f"vertrouwde sleutels: {ov['sleutels']}")
+        check(ov["koppelmodus"] and ov["koppelmodus_reden"] == "eerste_start",
+              f"een nieuwe slingbag hoort de eerste 10 minuten in koppelmodus te staan: {ov['koppelmodus']}")
         _, cfg = pi.call("GET", "/api/config")
-        cfg["cloud"]["api_adres"] = api.base
-        cfg["cloud"]["extra_sleutels"] = [ctx["cloud_key"]]
+        check("extra_sleutels" not in cfg["cloud"], "cloud.extra_sleutels staat nog in de instellingen")
+        evil = json.loads(json.dumps(cfg))
+        evil["cloud"]["extra_sleutels"] = [{"key_id": "aanvaller-1", "public_key": "C7w0aldmfDgBIL2cf9flHSxf3-o3zS9b9AWyxr9vLXg"}]
+        status, body = pi.call("PUT", "/api/config", evil, expect=None)
+        check(status == 422, f"extra sleutel via PUT /api/config gaf {status}: {body}")
+        _, ov = pi.call("GET", "/api/cloud")
+        check("aanvaller-1" not in [k["key_id"] for k in ov["sleutels"]], "de sleutel van de aanvaller wordt vertrouwd")
         # De hulpknop gaat via de AI-gateway van de cloud; de slingbag heeft zelf geen sleutel.
         cfg["cloud"]["hulpknop_via_cloud"] = True
         pi.call("PUT", "/api/config", cfg)
@@ -351,10 +374,16 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
         check(dev["client_id"] == ctx["client"], f"apparaat in de cloud: {dev}")
         status, _ = api.call("POST", "/v1/pairing/claim", {"code": code["code"]}, expect=None)
         check(status in (400, 404, 409, 422), f"tweede claim met dezelfde code gaf {status}")
-    do("Koppelcode gemaakt en de gesimuleerde slingbag gekoppeld (code is eenmalig)", pairing)
+    do("Koppelcode gemaakt en de nieuwe slingbag gekoppeld in het eerste venster (code is eenmalig); "
+       "extra sleutel via PUT /api/config geweigerd (422)", pairing)
 
     # 5b. Opnieuw koppelen kan niet zomaar ----------------------------------------------------------
     def repair():
+        # Ontkoppelen zonder koppelmodus (iemand op het netwerk, zonder login): geweigerd.
+        status, body = pi.call("POST", "/api/cloud/ontkoppelen", expect=None)
+        check(status == 403, f"ontkoppelen buiten de koppelmodus gaf {status}: {body}")
+        _, ov = pi.call("GET", "/api/cloud")
+        check(ov["gekoppeld"] and ov["apparaat_id"] == ctx["device"] and not ov["koppelmodus"], f"na weigeren: {ov}")
         _, code = api.call("POST", f"/v1/clients/{ctx['client']}/pairing-codes", token=ctx["staff"])
         status, body = pi.call("POST", "/api/cloud/koppelen", {"code": code["code"]}, expect=None)
         check(status == 403, f"opnieuw koppelen buiten de koppelmodus gaf {status}: {body}")
@@ -367,7 +396,8 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
         check(ov["gekoppeld"] and ov["apparaat_id"] == ctx["device"], f"koppeling veranderd: {ov}")
         _, dev = api.call("GET", f"/v1/devices/{ctx['device']}", token=ctx["staff"])
         check(dev["client_id"] == ctx["client"] and not dev.get("revoked_at"), f"apparaat in de cloud: {dev}")
-    do("Opnieuw koppelen wordt geweigerd buiten de koppelmodus (403) en zolang de slingbag gekoppeld is (409)", repair)
+    do("Ontkoppelen en opnieuw koppelen geweigerd buiten de koppelmodus (403); opnieuw koppelen ook zolang de "
+       "slingbag gekoppeld is (409)", repair)
 
     # 6. Instellingenpakket -------------------------------------------------------------------
     def settings():
@@ -471,6 +501,62 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
         check(status == 400, f"status als bevestiging gaf {status}: {resp}")
     do("Via de telefoon: ondertekende status aangenomen; zonder of met aangepaste handtekening 400, verouderd 409, "
        "alleen-lezen 403", relay)
+
+    # 7c. Outbox alleen leeg na een door de cloud ondertekende bevestiging --------------------------
+    def relay_ack():
+        """Een tweede slingbag (in dit proces, met de code van de Pi) tegen de echte API: een telefoon met
+        een relaytoken kan de outbox niet leegmaken zonder af te leveren, en de bevestiging die de Go-API
+        ondertekent, haalt de afgeleverde gebeurtenissen wel weg."""
+        from slingbag.cloud.protocol import ProtocolError
+        from slingbag.cloud.sync import CloudSync
+
+        _, c2 = api.call("POST", "/v1/clients", {"code": "C-0002", "display_name": "Meneer Pieters",
+                                                 "location_id": ctx["location"], "language": "nl"}, token=ctx["staff"])
+        _, code = api.call("POST", f"/v1/clients/{c2['id']}/pairing-codes", token=ctx["staff"])
+
+        class Stub:  # CloudSync heeft voor koppelen en het logboek geen echte service nodig
+            class logbook:  # noqa: N801 - zelfde naam als het attribuut van de echte service
+                write = staticmethod(lambda *args, **kwargs: None)
+
+            class controller:  # noqa: N801
+                state = "rust"
+
+        folder = Path(tempfile.mkdtemp(prefix="rooktest-tweede-slingbag-"))
+        atexit.register(shutil.rmtree, folder, True)
+        sync = CloudSync(Stub(), folder, lambda: {"actief": True},
+                         release_keys=keys_file(ctx["cloud_key"], api.base), clock_synced=lambda: True)
+        try:
+            check(sync.pairing_mode(), "de tweede slingbag staat bij de eerste start niet in koppelmodus")
+            sync.pair(code["code"])
+            device_id = sync.store.device_id()
+            for i in range(3):
+                sync.on_log(datetime.now(), "s-rook", "stap", "begeleiding", "koffie", str(i), f"stap {i}")
+            pending = [e["seq"] for e in sync.store.pending()]
+            check(len(pending) >= 3, f"outbox van de tweede slingbag: {pending}")
+            _, tok = api.call("POST", f"/v1/devices/{device_id}/relay-token", token=ctx["staff"])
+            # Aanval: een hoge cursor zonder bevestiging van de cloud.
+            sync.relay_batch(10_000, 200, tok)
+            check([e["seq"] for e in sync.store.pending()] == pending,
+                  "een doorgegeven ronde zonder ondertekende bevestiging maakte de outbox leeg")
+            batch = sync.relay_batch(0, 200, tok)
+            _, res = api.call("POST", f"/v1/relay/devices/{device_id}/events", batch, token=ctx["staff"])
+            ack = res.get("ack") or {}
+            check(ack.get("signature") and ack.get("ack_seq") == res["ack_seq"] == pending[-1],
+                  f"antwoord van de API zonder ondertekende bevestiging: {res}")
+            try:
+                sync.relay_batch(0, 200, tok, {**ack, "ack_seq": ack["ack_seq"] + 100})
+                raise Fout("een aangepaste bevestiging werd geaccepteerd")
+            except ProtocolError:
+                pass
+            check([e["seq"] for e in sync.store.pending()] == pending, "outbox veranderd door een aangepaste bevestiging")
+            sync.relay_batch(res["ack_seq"], 200, tok, ack)
+            check(sync.store.pending_count() == 0 and int(sync.store.get("ack_seq")) == pending[-1],
+                  f"outbox na de echte bevestiging: {sync.store.pending_count()} wachtend")
+            api.call("POST", f"/v1/devices/{device_id}/revoke", token=ctx["staff"])
+        finally:
+            sync.close()
+    do("Doorgegeven batch zonder ondertekende bevestiging maakt de outbox niet leeg; de bevestiging van de Go-API wel",
+       relay_ack)
 
     # 8. Wijziging in de cloud komt vanzelf op de Pi -------------------------------------------
     def change():

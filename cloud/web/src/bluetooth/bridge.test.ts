@@ -4,6 +4,7 @@ import { fakeApi, json, text } from "../test/fakeApi";
 import { Bridge } from "./bridge";
 import { SlingbagConnection } from "./connection";
 import { decodeFrame } from "./framing";
+import type { LogRequest } from "./protocol";
 import { runSetup } from "./setup";
 import { SimulatedSlingbag } from "./simulator";
 
@@ -31,6 +32,11 @@ function relayToken(): Schemas["RelayToken"] {
     key_id: "cloud-test-1",
     signature: "sig",
   };
+}
+
+/** Bevestiging zoals de cloud die ondertekent (de simulator controleert de handtekening niet). */
+function cloudAck(ackSeq: number, deviceId = DEVICE): Schemas["EventAck"] {
+  return { device_id: deviceId, ack_seq: ackSeq, ts: "2026-11-30T09:31:00Z", key_id: "cloud-test-1", signature: `ack-${ackSeq}` };
 }
 
 async function connect(sim: SimulatedSlingbag) {
@@ -120,7 +126,7 @@ describe("brug: logboek", () => {
         }
         let ack = 0;
         while (received.has(ack + 1)) ack++;
-        return json({ accepted: batch.events.length - duplicates, duplicates, ack_seq: ack });
+        return json({ accepted: batch.events.length - duplicates, duplicates, ack_seq: ack, ack: cloudAck(ack) });
       },
     });
     const conn = await connect(sim);
@@ -135,8 +141,10 @@ describe("brug: logboek", () => {
     expect(posted).toHaveLength(6);
     for (const call of posted) expect(JSON.parse(call.body).signature).toMatch(/^sim-/);
     // De cursors die de slingbag kreeg: steeds de ack_seq van de cloud, tot slot 450 (dan is de outbox leeg).
-    const cursors = sim.received.filter((r) => r.name === "logboek").map((r) => JSON.parse(r.text).after_seq);
-    expect(cursors).toEqual([0, 80, 160, 240, 320, 400, 450]);
+    const requests = sim.received.filter((r) => r.name === "logboek").map((r) => JSON.parse(r.text) as LogRequest);
+    expect(requests.map((r) => r.after_seq)).toEqual([0, 80, 160, 240, 320, 400, 450]);
+    // Met elke cursor ging de ondertekende bevestiging van de vorige ronde ongewijzigd mee.
+    expect(requests.map((r) => r.ack ?? null)).toEqual([null, ...[80, 160, 240, 320, 400, 450].map((n) => cloudAck(n))]);
     expect(sim.outbox).toHaveLength(0);
     // Eén relaytoken is genoeg voor alle rondes.
     expect(callsTo(`POST /v1/devices/${DEVICE}/relay-token`)).toHaveLength(1);
@@ -146,13 +154,34 @@ describe("brug: logboek", () => {
     const sim = new SimulatedSlingbag({ deviceId: DEVICE, events: events(10, 5) });
     const { api, callsTo } = fakeApi({
       [`POST /v1/devices/${DEVICE}/relay-token`]: () => json(relayToken(), 201),
-      [`POST /v1/relay/devices/${DEVICE}/events`]: () => json({ accepted: 5, duplicates: 0, ack_seq: 0 }),
+      [`POST /v1/relay/devices/${DEVICE}/events`]: () => json({ accepted: 5, duplicates: 0, ack_seq: 0, ack: cloudAck(0) }),
     });
     const bridge = new Bridge(api, await connect(sim), DEVICE);
     const result = await bridge.syncEvents();
     expect(result.batches).toBe(1);
     expect(callsTo(`POST /v1/relay/devices/${DEVICE}/events`)).toHaveLength(1);
     expect(bridge.log[0]?.text).toMatch(/mist gebeurtenissen/);
+  });
+
+  it("een cursor zonder ondertekende bevestiging van de cloud maakt de outbox niet leeg", async () => {
+    // Aanval: een telefoon met een relaytoken die niets aflevert maar wel een hoge cursor stuurt.
+    const sim = new SimulatedSlingbag({ deviceId: DEVICE, events: events(1, 20) });
+    const conn = await connect(sim);
+    await conn.send("logboek", { after_seq: 1000, max: 200, relay_token: relayToken() } satisfies LogRequest);
+    expect(sim.outbox).toHaveLength(20);
+    // Ook niet met een bevestiging zonder handtekening of voor een ander apparaat.
+    const unsigned = { ...cloudAck(1000), signature: "" };
+    await conn.send("logboek", { after_seq: 0, max: 200, relay_token: relayToken(), ack: unsigned } satisfies LogRequest);
+    await conn.send("logboek", {
+      after_seq: 0,
+      max: 200,
+      relay_token: relayToken(),
+      ack: cloudAck(1000, "00000000-0000-4000-8000-000000000000"),
+    } satisfies LogRequest);
+    expect(sim.outbox).toHaveLength(20);
+    // Met de bevestiging van de cloud wel, tot en met de bevestigde seq.
+    await conn.send("logboek", { after_seq: 0, max: 200, relay_token: relayToken(), ack: cloudAck(12) } satisfies LogRequest);
+    expect(sim.outbox.map((e) => e.seq)).toEqual(events(13, 8).map((e) => e.seq));
   });
 
   it("laat twee gelijktijdige acties niet door elkaar lopen op de bluetoothverbinding", async () => {
@@ -165,7 +194,7 @@ describe("brug: logboek", () => {
         for (const e of batch.events) received.add(e.seq);
         let ack = 0;
         while (received.has(ack + 1)) ack++;
-        return json({ accepted: batch.events.length, duplicates: 0, ack_seq: ack });
+        return json({ accepted: batch.events.length, duplicates: 0, ack_seq: ack, ack: cloudAck(ack) });
       },
     });
     const bridge = new Bridge(api, await connect(sim), DEVICE, { logBatchSize: 10 });

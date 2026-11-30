@@ -21,6 +21,23 @@ import (
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/httpx"
 )
 
+// DefaultSpeechUSDPerMChar is de standaardschatting voor tekst naar spraak: 15 dollar per miljoen
+// tekens. Het is een voorzichtige schatting, geen prijs van een bepaald model; een organisatie die
+// een ander spraakmodel gebruikt zet AI_SPEECH_USD_PER_1M_CHARS op de prijs van dat model.
+const DefaultSpeechUSDPerMChar = 15.0
+
+func speechPrice(getenv func(string) string) float64 {
+	if v, err := strconv.ParseFloat(strings.TrimSpace(getenv("AI_SPEECH_USD_PER_1M_CHARS")), 64); err == nil && v >= 0 && v <= 1000 {
+		return v
+	}
+	return DefaultSpeechUSDPerMChar
+}
+
+// speechCost schat de kosten van één spraakaanroep uit het aantal tekens.
+func (s *Service) speechCost(chars int) float64 {
+	return float64(chars) * s.SpeechUSDPerMChar / 1e6
+}
+
 // DefaultTimeZone is de tijdzone voor overzichten per dag (REPORT_TIMEZONE).
 const DefaultTimeZone = "Europe/Amsterdam"
 
@@ -34,8 +51,12 @@ type Service struct {
 	TimeZone      string
 	FillerDelayMS int
 	USDEURRate    float64 // omrekenkoers voor het maandbudget (USD_EUR_RATE)
-	Now           func() time.Time
-	Log           *slog.Logger
+	// SpeechUSDPerMChar is de geschatte prijs van tekst naar spraak per miljoen tekens
+	// (AI_SPEECH_USD_PER_1M_CHARS). Het spraakeindpunt geeft alleen audio terug, zonder kosten;
+	// daarom telt de gateway deze schatting mee in ai_usage en dus in het maandbudget.
+	SpeechUSDPerMChar float64
+	Now               func() time.Time
+	Log               *slog.Logger
 }
 
 // NewService bouwt de service uit de gedeelde afhankelijkheden en de omgeving:
@@ -44,6 +65,8 @@ type Service struct {
 //	AI_DEVICE_BURST         buffer per apparaat (standaard 20)
 //	AI_FILLER_DELAY_MS      na zoveel ms zonder antwoord een vulzin (standaard 1200)
 //	REPORT_TIMEZONE         tijdzone voor overzichten per dag (standaard Europe/Amsterdam)
+//	AI_SPEECH_USD_PER_1M_CHARS  geschatte prijs van tekst naar spraak per miljoen tekens
+//	                        (standaard 15; zet dit op de prijs van het gekozen spraakmodel)
 func NewService(d *app.Deps, getenv func(string) string) *Service {
 	if getenv == nil {
 		getenv = os.Getenv
@@ -54,14 +77,15 @@ func NewService(d *app.Deps, getenv func(string) string) *Service {
 	}
 	defaults := DefaultSettings(d.Config)
 	s := &Service{
-		Defaults:      defaults,
-		Catalog:       Catalog(defaults),
-		Limiter:       NewLimiter(config.Int(getenv, "AI_DEVICE_RATE_PER_MIN", 60), config.Int(getenv, "AI_DEVICE_BURST", 20), now),
-		TimeZone:      TimeZoneFromEnv(getenv),
-		FillerDelayMS: config.Int(getenv, "AI_FILLER_DELAY_MS", 1200),
-		USDEURRate:    d.Config.USDEURRate,
-		Now:           now,
-		Log:           d.Log,
+		Defaults:          defaults,
+		Catalog:           Catalog(defaults),
+		Limiter:           NewLimiter(config.Int(getenv, "AI_DEVICE_RATE_PER_MIN", 60), config.Int(getenv, "AI_DEVICE_BURST", 20), now),
+		TimeZone:          TimeZoneFromEnv(getenv),
+		FillerDelayMS:     config.Int(getenv, "AI_FILLER_DELAY_MS", 1200),
+		USDEURRate:        d.Config.USDEURRate,
+		SpeechUSDPerMChar: speechPrice(getenv),
+		Now:               now,
+		Log:               d.Log,
 	}
 	if d.DB != nil {
 		s.DB = d.DB

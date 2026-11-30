@@ -103,7 +103,7 @@ def test_lokale_app_koppelen_vereist_koppelmodus_en_eerst_ontkoppelen(make):
     with pytest.raises(ProtocolError) as exc:
         env.sync.pair("AAAA-BBBB")
     assert exc.value.code == "al_gekoppeld"
-    # Na ontkoppelen kan het weer (niet gekoppeld = koppelmodus).
+    # Ontkoppelen kan in de koppelmodus van het knopgebaar; daarna kan opnieuw koppelen.
     env.http.post("/api/cloud/ontkoppelen")
     assert env.http.post("/api/cloud/koppelen", json={"code": "AAAA-BBBB"}).status_code == 200
 
@@ -573,6 +573,7 @@ def test_ontkoppelen_meldt_het_aan_de_cloud_als_dat_kan(make):
     env = make()
     env.sync.pair("K7QM-4R9X")
     device_id = env.sync.store.device_id()
+    env.service.pairing_gesture()
     response = env.http.post("/api/cloud/ontkoppelen").get_json()
     assert response["gekoppeld"] is False and response["cloud_ingelicht"] is True
     assert env.cloud.unpaired == [device_id] and ("POST", "/v1/device/unpair") in env.cloud.requests
@@ -580,6 +581,7 @@ def test_ontkoppelen_meldt_het_aan_de_cloud_als_dat_kan(make):
     offline = make("offline")
     offline.sync.pair("K7QM-4R9X")
     offline.cloud.offline = True
+    offline.service.pairing_gesture()
     response = offline.http.post("/api/cloud/ontkoppelen").get_json()
     assert response["gekoppeld"] is False and response["cloud_ingelicht"] is False
     assert offline.cloud.unpaired == []

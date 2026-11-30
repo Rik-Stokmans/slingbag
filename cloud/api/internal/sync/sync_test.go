@@ -334,23 +334,23 @@ func TestEventsIdempotent(t *testing.T) {
 	var res sync.BatchResult
 	batch := eventBatch(dev.ID, ev(1, "uitnodiging"), ev(2, "keuze"), summaryEvent(3))
 	env.Do(t, "POST", "/v1/device/events", dev.Token, batch).Expect(t, http.StatusOK).JSON(t, &res)
-	if res != (sync.BatchResult{Accepted: 3, Duplicates: 0, AckSeq: 3}) {
+	if ackless(t, env, dev.ID, res) != (sync.BatchResult{Accepted: 3, Duplicates: 0, AckSeq: 3}) {
 		t.Fatalf("eerste batch: %+v", res)
 	}
 	// Dezelfde batch nog eens: niets dubbel.
 	env.Do(t, "POST", "/v1/device/events", dev.Token, batch).Expect(t, http.StatusOK).JSON(t, &res)
-	if res != (sync.BatchResult{Accepted: 0, Duplicates: 3, AckSeq: 3}) {
+	if ackless(t, env, dev.ID, res) != (sync.BatchResult{Accepted: 0, Duplicates: 3, AckSeq: 3}) {
 		t.Fatalf("herhaalde batch: %+v", res)
 	}
 	// Een gat: seq 5 komt binnen, ack_seq blijft 3 tot 4 er is.
 	env.Do(t, "POST", "/v1/device/events", dev.Token, eventBatch(dev.ID, ev(5, "stap"))).Expect(t, http.StatusOK).JSON(t, &res)
-	if res.AckSeq != 3 || res.Accepted != 1 {
+	if ackless(t, env, dev.ID, res).AckSeq != 3 || res.Accepted != 1 {
 		t.Fatalf("met gat: %+v", res)
 	}
 	// Een batch met twee keer dezelfde seq wordt helemaal geweigerd (422), zonder iets op te slaan.
 	env.Do(t, "POST", "/v1/device/events", dev.Token, eventBatch(dev.ID, ev(4, "stap"), ev(4, "pauze"))).Expect(t, http.StatusUnprocessableEntity)
 	env.Do(t, "POST", "/v1/device/events", dev.Token, eventBatch(dev.ID, ev(4, "stap"), ev(5, "stap"))).Expect(t, http.StatusOK).JSON(t, &res)
-	if res != (sync.BatchResult{Accepted: 1, Duplicates: 1, AckSeq: 5}) {
+	if ackless(t, env, dev.ID, res) != (sync.BatchResult{Accepted: 1, Duplicates: 1, AckSeq: 5}) {
 		t.Fatalf("gat gevuld: %+v", res)
 	}
 
@@ -401,7 +401,7 @@ func TestEventsIdempotent(t *testing.T) {
 	tampered := bytes.Replace(signed, []byte(`"stap"`), []byte(`"pauze"`), 1)
 	env.Do(t, "POST", "/v1/device/events", dev.Token, tampered).Expect(t, http.StatusBadRequest)
 	env.Do(t, "POST", "/v1/device/events", dev.Token, signed).Expect(t, http.StatusOK).JSON(t, &res)
-	if res.AckSeq != 6 {
+	if ackless(t, env, dev.ID, res).AckSeq != 6 {
 		t.Fatalf("ondertekende batch: %+v", res)
 	}
 
@@ -435,6 +435,23 @@ func TestEventsIdempotent(t *testing.T) {
 	}
 }
 
+// ackless controleert de door de cloud ondertekende bevestiging in het antwoord (domein
+// slingbag/event-ack/v1, zelfde ack_seq, voor dit apparaat) en geeft het antwoord zonder die
+// bevestiging terug, zodat de tests de tellingen kunnen vergelijken.
+func ackless(t *testing.T, env *devicestest.Env, deviceID string, res sync.BatchResult) sync.BatchResult {
+	t.Helper()
+	raw, _ := json.Marshal(res.Ack)
+	ack, err := signing.VerifyEventAck(env.Deps.Keys, raw, deviceID)
+	if err != nil {
+		t.Fatalf("bevestiging zonder geldige cloudhandtekening: %+v: %v", res.Ack, err)
+	}
+	if ack.AckSeq != res.AckSeq {
+		t.Fatalf("ondertekende ack_seq %d, in het antwoord %d", ack.AckSeq, res.AckSeq)
+	}
+	res.Ack = signing.EventAck{}
+	return res
+}
+
 func signBatch(t *testing.T, key ed25519.PrivateKey, batch map[string]any) []byte {
 	t.Helper()
 	raw, _ := json.Marshal(batch)
@@ -466,8 +483,16 @@ func TestRelayEvents(t *testing.T) {
 
 	var res sync.BatchResult
 	env.Do(t, "POST", "/v1/relay/devices/"+dev.ID+"/events", phone, signed).Expect(t, http.StatusOK).JSON(t, &res)
-	if res != (sync.BatchResult{Accepted: 2, AckSeq: 2}) {
+	if ackless(t, env, dev.ID, res) != (sync.BatchResult{Accepted: 2, AckSeq: 2}) {
 		t.Fatalf("relay: %+v", res)
+	}
+	// De bevestiging via de telefoon is ondertekend door de cloud; een telefoon die een hogere
+	// ack_seq invult (om de outbox van de Pi leeg te maken) breekt de handtekening.
+	forgedAck := res.Ack
+	forgedAck.AckSeq = 1000
+	rawAck, _ := json.Marshal(forgedAck)
+	if _, err := signing.VerifyEventAck(env.Deps.Keys, rawAck, dev.ID); err == nil {
+		t.Fatal("aangepaste bevestiging geaccepteerd")
 	}
 	var via, seenVia string
 	_ = env.DB.Admin.QueryRow(ctx, `SELECT e.via, d.last_seen_via FROM device_events e JOIN devices d ON d.id = e.device_id
@@ -477,7 +502,7 @@ func TestRelayEvents(t *testing.T) {
 	}
 	// Daarna rechtstreeks: dezelfde seq-reeks, dus dubbel.
 	env.Do(t, "POST", "/v1/device/events", dev.Token, eventBatch(dev.ID, ev(2, "keuze"), ev(3, "stap"))).Expect(t, http.StatusOK).JSON(t, &res)
-	if res != (sync.BatchResult{Accepted: 1, Duplicates: 1, AckSeq: 3}) {
+	if ackless(t, env, dev.ID, res) != (sync.BatchResult{Accepted: 1, Duplicates: 1, AckSeq: 3}) {
 		t.Fatalf("na relay rechtstreeks: %+v", res)
 	}
 	// De batch van de vector is van een ander apparaat.
@@ -509,7 +534,7 @@ func TestVectorEventBatchAccepted(t *testing.T) {
 	env.Do(t, "POST", "/v1/relay/devices/"+signing.TestDeviceID+"/events", env.Token(t, org, "begeleider"), []byte(vec.EventBatch.Message)).
 		Expect(t, http.StatusOK).JSON(t, &res)
 	// seq 101-103 zonder 1-100: allemaal opgeslagen, maar ack_seq blijft 0.
-	if res != (sync.BatchResult{Accepted: 3, AckSeq: 0}) {
+	if ackless(t, env, signing.TestDeviceID, res) != (sync.BatchResult{Accepted: 3, AckSeq: 0}) {
 		t.Fatalf("vectorbatch: %+v", res)
 	}
 }

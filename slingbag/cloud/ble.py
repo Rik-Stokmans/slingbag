@@ -313,7 +313,8 @@ class BleGatt:
     def _log_request(self, msg_id: int, message) -> None:
         if not isinstance(message, dict):
             raise ProtocolError("Logboekverzoek is geen object.")
-        batch = self.sync.relay_batch(message.get("after_seq"), message.get("max", 200), message.get("relay_token"))
+        batch = self.sync.relay_batch(message.get("after_seq"), message.get("max", 200), message.get("relay_token"),
+                                      message.get("ack"))
         reply_id = self.next_id()
         self._reads[LOG].load(reply_id, encode_frames(reply_id, _json(batch), self.max_chunk))
 

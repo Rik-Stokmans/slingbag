@@ -29,7 +29,9 @@ _EVENT_TYPE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 _PROFILE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 
 # Blijft lokaal op de Pi (paragraaf 5.3); staat het toch in een pakket, dan wordt het genegeerd.
-LOCAL_ONLY = {"versie", "stem", "stem_en", "aandachtsgeluid", "speaker", "teksten", "cloud"}
+# Ook velden over vertrouwde cloudsleutels: een pakket kan het vertrouwen van de Pi nooit veranderen.
+LOCAL_ONLY = {"versie", "stem", "stem_en", "aandachtsgeluid", "speaker", "teksten", "cloud",
+              "extra_sleutels", "sleutels", "cloud_keys", "vertrouwde_sleutels", "ontwikkelsleutels"}
 LOCAL_ONLY_HELP = {"model", "transcriptiemodel", "stemmodel", "stembron", "online_stem", "spreeksnelheid",
                    "denkniveau", "alleen_zdr", "geheugenmodel", "pushmelding"}
 
@@ -428,6 +430,28 @@ def event_batch(device_id: str, events: list[dict], identity: DeviceIdentity | N
     """Batch (6.1); met ``identity`` ondertekend (verplicht bij relay via de telefoon, 6.3)."""
     batch = {"device_id": device_id, "events": events}
     return identity.signed(DOMAINS["event_batch"], batch) if identity else batch
+
+
+def verify_event_ack(ack, trust: TrustStore, device_id: str) -> int:
+    """Controleert een door de cloud ondertekende bevestiging van gebeurtenissen (6.2) en geeft ``ack_seq``.
+
+    ``{"device_id", "ack_seq", "ts", "key_id", "signature"}``, domein ``slingbag/event-ack/v1``. Alleen
+    zo'n bevestiging mag gebeurtenissen uit de outbox halen, rechtstreeks én via de telefoon: een kale
+    ``ack_seq`` of de cursor van een telefoon kan iedereen invullen. Gooit ``ProtocolError``.
+    """
+    if not isinstance(ack, dict):
+        raise ProtocolError("De bevestiging van de cloud ontbreekt.", "niet_toegestaan")
+    try:
+        trust.verify(DOMAINS["event_ack"], ack)
+    except SignatureError as exc:
+        raise ProtocolError(f"Bevestiging van de cloud geweigerd: {exc}", "niet_toegestaan") from exc
+    if ack.get("device_id") != device_id:
+        raise ProtocolError("De bevestiging is voor een ander apparaat.", "niet_toegestaan")
+    seq = ack.get("ack_seq")
+    if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
+        raise ProtocolError("De bevestiging heeft geen geldige ack_seq.")
+    parse_utc(ack.get("ts"))
+    return seq
 
 
 # --- apparaatmeldingen via de telefoon -----------------------------------------------------------

@@ -86,6 +86,12 @@ export interface LogRequest {
   after_seq: number;
   max: number;
   relay_token: Schemas["RelayToken"];
+  /**
+   * Laatste bevestiging van de cloud (ondertekend, domein slingbag/event-ack/v1), ongewijzigd
+   * doorgegeven. Alleen hierop haalt de slingbag gebeurtenissen uit zijn outbox; `after_seq` kiest
+   * alleen welke gebeurtenissen hij klaarzet (8.5).
+   */
+  ack?: Schemas["EventAck"];
 }
 
 /** Grenzen per karakteristiek (8.3): instellingen 256 KiB, de rest 16 KiB. */

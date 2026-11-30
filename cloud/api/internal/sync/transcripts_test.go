@@ -166,8 +166,22 @@ func TestTranscriptsOptIn(t *testing.T) {
 		t.Fatal("bewaartermijn van 91 dagen geaccepteerd")
 	}
 
-	// Een ontkoppeld apparaat kan niets meer sturen.
+	// Een gearchiveerde cliënt krijgt geen transcripties meer, ook niet als de vlag nog aan staat.
 	setFlag(true)
+	if _, err := env.DB.Admin.Exec(ctx, `UPDATE clients SET archived_at = now() WHERE id = $1`, org.Client); err != nil {
+		t.Fatal(err)
+	}
+	env.Do(t, "PUT", "/v1/device/conversations/gesprek-004/transcript", dev.Token, transcriptBody("x")).Expect(t, http.StatusForbidden)
+	var archivedStored int
+	_ = env.DB.Admin.QueryRow(ctx, `SELECT count(*) FROM conversation_transcripts WHERE conversation_id = 'gesprek-004'`).Scan(&archivedStored)
+	if archivedStored != 0 {
+		t.Fatal("transcriptie van een gearchiveerde cliënt bewaard")
+	}
+	if _, err := env.DB.Admin.Exec(ctx, `UPDATE clients SET archived_at = NULL WHERE id = $1`, org.Client); err != nil {
+		t.Fatal(err)
+	}
+
+	// Een ontkoppeld apparaat kan niets meer sturen.
 	env.Do(t, "POST", "/v1/devices/"+dev.ID+"/revoke", admin, nil).Expect(t, http.StatusOK)
 	env.Do(t, "PUT", "/v1/device/conversations/gesprek-003/transcript", dev.Token, transcriptBody("x")).Expect(t, http.StatusForbidden)
 }

@@ -37,6 +37,13 @@ OUTCOMES = {"opgelost", "activiteit_gestart", "begeleider_ingeschakeld", "doorve
             "niet_begrepen", "technische_fout"}
 
 
+def trust_file(path: Path, bases=(BASE,), keys=None) -> Path:
+    """Schrijft een sleutellijst zoals ``slingbag/cloud_keys.json`` (met de testsleutel) en geeft het pad."""
+    path = Path(path)
+    path.write_text(json.dumps({"keys": TRUSTED if keys is None else keys, "api_bases": list(bases)}))
+    return path
+
+
 def cloud_sign(domain: str, message: dict, seed: bytes = CLOUD_SEED, key_id: str = CLOUD_KEY_ID) -> dict:
     unsigned = {k: v for k, v in message.items() if k != "signature"}
     unsigned["key_id"] = key_id
@@ -61,6 +68,7 @@ class FakeCloud:
         self.transcript_status = 201
         self.transcript_put = True                 # False: de cloud kent alleen POST /v1/device/transcripts
         self.unpaired: list[str] = []
+        self.ack_mode = "ok"                       # "geen" of "vervalst": bevestiging van events weglaten/aanpassen
         self.ai_requests: list[tuple[str, dict]] = []
         self.sse = [
             'data: {"choices":[{"delta":{"content":"Het is "}}]}',
@@ -108,6 +116,23 @@ class FakeCloud:
         assert ed25519.verify(b64url_decode(device["public_key"]), signing_input(DOMAINS["device_report"], report),
                               b64url_decode(report["signature"]))
         return report["body"]
+
+    def event_ack(self, device_id: str, ack_seq: int | None = None) -> dict:
+        """Ondertekende bevestiging van ontvangen gebeurtenissen (domein ``slingbag/event-ack/v1``)."""
+        seq = self.ack_seq(device_id) if ack_seq is None else ack_seq
+        return cloud_sign(DOMAINS["event_ack"], {"device_id": device_id, "ack_seq": seq,
+                                                 "ts": format_utc(self.clock())})
+
+    def relay_events(self, batch: dict) -> dict:
+        """``POST /v1/relay/devices/{id}/events``: controleert de apparaathandtekening, bewaart en bevestigt."""
+        device = self.devices[batch["device_id"]]
+        assert ed25519.verify(b64url_decode(device["public_key"]), signing_input(DOMAINS["event_batch"], batch),
+                              b64url_decode(batch["signature"]))
+        stored = self.events.setdefault(batch["device_id"], {})
+        for event in batch["events"]:
+            stored.setdefault(event["seq"], event)
+        return {"accepted": len(batch["events"]), "duplicates": 0, "ack_seq": self.ack_seq(batch["device_id"]),
+                "ack": self.event_ack(batch["device_id"])}
 
     def ack_seq(self, device_id: str) -> int:
         seqs, n = self.events.get(device_id, {}), 0
@@ -247,7 +272,13 @@ class FakeCloud:
             else:
                 stored[event["seq"]] = event
                 accepted += 1
-        return self._json(200, {"accepted": accepted, "duplicates": duplicates, "ack_seq": self.ack_seq(device_id)})
+        result = {"accepted": accepted, "duplicates": duplicates, "ack_seq": self.ack_seq(device_id),
+                  "ack": self.event_ack(device_id)}
+        if self.ack_mode == "geen":          # een cloud (of tussenpersoon) zonder ondertekende bevestiging
+            del result["ack"]
+        elif self.ack_mode == "vervalst":    # ack_seq achteraf opgehoogd: handtekening klopt niet meer
+            result["ack"] = {**result["ack"], "ack_seq": result["ack_seq"] + 1000}
+        return self._json(200, result)
 
     def _put_transcript(self, data, conversation_id, device_id, query, stream):
         # PUT /v1/device/conversations/{conversation_id}/transcript, zoals de Go-API.

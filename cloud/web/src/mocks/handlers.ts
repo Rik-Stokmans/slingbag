@@ -1090,7 +1090,14 @@ export const handlers = [
       while (seen.has(ack + 1)) ack++;
       d.last_seen_at = iso();
       d.last_seen_via = "relay";
-      return HttpResponse.json({ accepted, duplicates, ack_seq: ack });
+      const signed: S["EventAck"] = {
+        device_id: d.id,
+        ack_seq: ack,
+        ts: isoSeconds(),
+        key_id: "demo-cloud",
+        signature: `demo-ack-${d.id}-${ack}`,
+      };
+      return HttpResponse.json({ accepted, duplicates, ack_seq: ack, ack: signed });
     }),
   ),
   http.post(
