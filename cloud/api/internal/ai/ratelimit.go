@@ -38,6 +38,16 @@ func NewLimiter(perMinute, burst int, now func() time.Time) *Limiter {
 	return &Limiter{rate: float64(perMinute) / 60, burst: float64(burst), now: now, buckets: map[string]*bucket{}}
 }
 
+// NewLimiterPerHour is NewLimiter voor lage aantallen, zoals vragen per uur.
+func NewLimiterPerHour(perHour, burst int, now func() time.Time) *Limiter {
+	l := NewLimiter(1, burst, now)
+	if perHour < 1 {
+		perHour = 1
+	}
+	l.rate = float64(perHour) / 3600
+	return l
+}
+
 // Allow neemt een token voor key. Lukt dat niet, dan geeft hij false en de wachttijd tot het
 // volgende token.
 func (l *Limiter) Allow(key string) (bool, time.Duration) {
