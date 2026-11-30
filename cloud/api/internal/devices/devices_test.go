@@ -292,3 +292,86 @@ func TestClientIPAndLimiter(t *testing.T) {
 		t.Fatalf("met proxyvertrouwen: %s", got)
 	}
 }
+
+// Een medewerker van organisatie B kan niets zien of doen met apparaten en cliënten van A,
+// en een apparaat van A kan niets schrijven namens een ander apparaat.
+func TestCrossOrgIsolation(t *testing.T) {
+	env := devicestest.New(t)
+	a := devicestest.SeedOrg(t, env.DB, "linde")
+	b := devicestest.SeedOrg(t, env.DB, "eik")
+	devA := env.Pair(t, a, devicestest.NewDeviceKey(t))
+	devB := env.Pair(t, b, devicestest.NewDeviceKey(t))
+	env.Do(t, "GET", "/v1/device/settings", devA.Token, nil).Expect(t, http.StatusOK)
+	env.Do(t, "POST", "/v1/device/events", devA.Token, map[string]any{"device_id": devA.ID, "events": []map[string]any{
+		{"seq": 1, "ts": "2026-11-30T10:30:00+01:00", "type": "opgestart"}}}).Expect(t, http.StatusOK)
+	adminB := env.Token(t, b, "admin")
+
+	notFound := []struct{ method, path string }{
+		{"GET", "/v1/devices/" + devA.ID},
+		{"PATCH", "/v1/devices/" + devA.ID},
+		{"POST", "/v1/devices/" + devA.ID + "/revoke"},
+		{"POST", "/v1/clients/" + a.Client + "/pairing-codes"},
+		{"GET", "/v1/clients/" + a.Client + "/settings-preview"},
+		{"GET", "/v1/clients/" + a.Client + "/conversations"},
+		{"GET", "/v1/devices/" + devA.ID + "/settings"},
+		{"POST", "/v1/devices/" + devA.ID + "/settings"},
+		{"GET", "/v1/devices/" + devA.ID + "/settings/latest"},
+		{"GET", "/v1/devices/" + devA.ID + "/events"},
+		{"POST", "/v1/devices/" + devA.ID + "/relay-token"},
+		{"POST", "/v1/relay/devices/" + devA.ID + "/settings-ack"},
+		{"GET", "/v1/devices/" + devA.ID + "/commands"},
+		{"POST", "/v1/devices/" + devA.ID + "/commands"},
+		{"GET", "/v1/devices/" + devA.ID + "/status"},
+		{"POST", "/v1/relay/devices/" + devA.ID + "/status"},
+		{"POST", "/v1/relay/devices/" + devA.ID + "/command-acks"},
+	}
+	bodies := map[string]any{
+		"PATCH /v1/devices/" + devA.ID:                        map[string]string{"name": "Overgenomen"},
+		"POST /v1/relay/devices/" + devA.ID + "/settings-ack": map[string]any{"version": 1, "result": "toegepast"},
+		"POST /v1/devices/" + devA.ID + "/commands":           map[string]any{"command": "stop"},
+		"POST /v1/relay/devices/" + devA.ID + "/status": map[string]any{"ts": "2026-11-30T10:31:02+01:00", "toestand": "rust",
+			"settings_version": 1},
+		"POST /v1/relay/devices/" + devA.ID + "/command-acks": map[string]any{"cmd_id": "11111111-2222-4333-8444-555555555555", "result": "ok"},
+	}
+	for _, c := range notFound {
+		r := env.Do(t, c.method, c.path, adminB, bodies[c.method+" "+c.path])
+		if r.Status != http.StatusNotFound {
+			t.Errorf("%s %s door een andere organisatie: %d (verwacht 404)\n%s", c.method, c.path, r.Status, r.Body)
+		}
+	}
+	// Doorgegeven gebeurtenissen van A (geldig ondertekend) worden bij B niet aangenomen.
+	raw, _ := json.Marshal(map[string]any{"device_id": devA.ID, "events": []map[string]any{
+		{"seq": 2, "ts": "2026-11-30T10:30:00+01:00", "type": "afsluiten"}}})
+	sig, _ := signing.SignEventBatch(devA.Key, raw)
+	var batch map[string]any
+	_ = json.Unmarshal(raw, &batch)
+	batch["signature"] = sig
+	env.Do(t, "POST", "/v1/relay/devices/"+devA.ID+"/events", adminB, batch).Expect(t, http.StatusNotFound)
+
+	// De lijst van B bevat alleen het apparaat van B.
+	var list struct{ Items []devices.Device }
+	env.Do(t, "GET", "/v1/devices?include_revoked=true", adminB, nil).Expect(t, http.StatusOK).JSON(t, &list)
+	if len(list.Items) != 1 || list.Items[0].ID != devB.ID {
+		t.Fatalf("lijst van B: %+v", list.Items)
+	}
+	// Filteren op een cliënt van A geeft niets.
+	env.Do(t, "GET", "/v1/devices?client_id="+a.Client, adminB, nil).Expect(t, http.StatusOK).JSON(t, &list)
+	if len(list.Items) != 0 {
+		t.Fatal("filter op cliënt van A gaf apparaten")
+	}
+	// B kan zijn apparaat niet aan een cliënt van A hangen.
+	env.Do(t, "PATCH", "/v1/devices/"+devB.ID, adminB, map[string]string{"client_id": a.Client}).Expect(t, http.StatusUnprocessableEntity)
+
+	// Een apparaat van A kan geen gebeurtenissen voor B sturen.
+	env.Do(t, "POST", "/v1/device/events", devA.Token, map[string]any{"device_id": devB.ID, "events": []map[string]any{
+		{"seq": 1, "ts": "2026-11-30T10:30:00+01:00", "type": "opgestart"}}}).Expect(t, http.StatusForbidden)
+
+	// Niets van A is gewijzigd.
+	var name string
+	var events int
+	_ = env.DB.Admin.QueryRow(context.Background(), `SELECT name, (SELECT count(*) FROM device_events WHERE device_id = $1)
+		FROM devices WHERE id = $1`, devA.ID).Scan(&name, &events)
+	if strings.HasPrefix(name, "Overgenomen") || events != 1 {
+		t.Fatalf("apparaat van A is gewijzigd: %s, %d gebeurtenissen", name, events)
+	}
+}

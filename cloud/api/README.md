@@ -12,7 +12,10 @@ Het contract staat in [`openapi.yaml`](openapi.yaml) (OpenAPI 3.1) en is leidend
 | `internal/platform/*` | Werkt en is getest: config, database met RLS-scope, migraties, auth (OIDC en ontwikkel-login), HTTP-hulpmiddelen, testdatabase. |
 | `internal/signing` | Werkt en is getest tegen de testvectoren: canonieke JSON en alle ondertekende berichten van het protocol. |
 | `migrations/0001_schema.sql` | Volledig schema voor alle domeinen, met RLS op elke tabel van een organisatie. |
-| `internal/org`, `templates`, `clients`, `devices`, `sync`, `live`, `trends`, `ai` | **Nog leeg.** Alleen een `Register`-functie en een `doc.go` met wat de eigenaar moet bouwen. De routes uit het contract geven nu 404. |
+| `internal/devices` | Werkt en is getest: koppelcodes, koppelen, challenge-response met apparaattokens, apparaatbeheer en ontkoppelen. |
+| `internal/sync` | Werkt en is getest: instellingenpakketten bouwen, valideren en ondertekenen (gelijk aan de testvector), ophalen met versie of ETag, bevestigen, gebeurtenissen en gesprekssamenvattingen, relay via de telefoon. |
+| `internal/live` | Werkt en is getest: WebSockets voor apparaten en medewerkers, live-opdrachten met ondertekende tokens, status, LISTEN/NOTIFY tussen instanties. |
+| `internal/org`, `templates`, `clients`, `trends`, `ai` | **Nog leeg.** Alleen een `Register`-functie en een `doc.go` met wat de eigenaar moet bouwen. De routes uit het contract geven nu 404. |
 
 ## Mappen
 
@@ -81,6 +84,8 @@ Dit maakt zo nodig de organisatie, de medewerker en het lidmaatschap aan en geef
 | `AI_CHAT_MODEL`, `AI_MEMORY_MODEL`, `AI_TRENDS_MODEL` | `anthropic/claude-sonnet-5.5` | Standaardmodellen voor nieuwe organisaties. |
 | `AI_TRANSCRIPTION_MODEL`, `AI_SPEECH_MODEL` | Voxtral, Gemini TTS | Zelfde modellen als de Pi nu gebruikt. |
 | `DEVICE_TOKEN_TTL`, `COMMAND_TOKEN_TTL`, `PAIRING_CODE_TTL` | `15m`, `60s`, `15m` | Geldigheid van apparaattokens, opdrachten en koppelcodes. |
+| `API_PUBLIC_URL` | leeg | Adres van de API zoals een slingbag het gebruikt (`api_base` bij het koppelen); leeg = afgeleid van het verzoek. |
+| `TRUST_PROXY_HEADERS` | leeg | `1` achter een proxy (zoals Azure Container Apps): dan gelden `X-Forwarded-For` en `X-Forwarded-Proto` voor de pogingenlimiet en `api_base`. |
 
 ## Testen
 

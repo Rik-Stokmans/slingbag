@@ -202,7 +202,9 @@ Medewerker (web-app)            Cloud                         Slingbag
 }
 ```
 
-Fouten: `404` code onbekend of verlopen, `409` code al gebruikt of publieke sleutel hoort al bij een ander actief apparaat, `400` bewijs klopt niet, `429` te veel pogingen.
+Fouten: `404` code onbekend, verlopen of al gebruikt (een gebruikte code is voor de cloud niet meer op te zoeken), `409` code tegelijk door een ander apparaat geclaimd of publieke sleutel hoort al bij een actief apparaat, `400` bewijs klopt niet, `429` te veel pogingen.
+
+Ontkoppelen maakt de publieke sleutel van het oude apparaat in de cloud onbruikbaar. Koppelt dezelfde slingbag daarna opnieuw (ook met dezelfde sleutel), dan krijgt hij een **nieuw** `device_id` en begint zijn `seq` weer bij 1.
 
 De Pi bewaart `device_id`, `org_id`, `client_id` en `api_base` in `~/slingbag-data/cloud.json` en controleert `cloud_keys` tegen zijn vertrouwde lijst ([2.3](#23-sleutels)).
 
@@ -256,7 +258,7 @@ De claims-bytes moeten exact canoniek zijn; de cloud controleert per verzoek ook
 
 ### 5.2 Ophalen en toepassen
 
-- Rechtstreeks: `GET /v1/device/settings?known_version=<huidige>` met het apparaattoken. `200` met het pakket, of `204` als er niets nieuwers is. Via de WebSocket komt `{"t":"settings_available","version":43}` als er een nieuw pakket klaarstaat; zonder WebSocket vraagt de Pi elke 15 minuten.
+- Rechtstreeks: `GET /v1/device/settings?known_version=<huidige>` met het apparaattoken. `200` met het pakket, of `204` als er niets nieuwers is. Het antwoord heeft een `ETag` (`"v42"`); met `If-None-Match: "v42"` in plaats van `known_version` is het antwoord `304` als er niets nieuwers is. Via de WebSocket komt `{"t":"settings_available","version":43}` als er een nieuw pakket klaarstaat; zonder WebSocket vraagt de Pi elke 15 minuten.
 - Via Bluetooth: de telefoon haalt `GET /v1/devices/{id}/settings/latest` en schrijft het pakket naar de instellingen-karakteristiek ([8](#8-bluetooth-le)).
 
 De Pi controleert in deze volgorde en weigert bij de eerste fout:

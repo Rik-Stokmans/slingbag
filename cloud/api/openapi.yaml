@@ -809,6 +809,9 @@ paths:
       description: |
         Rechtstreeks door de Pi of doorgegeven door de telefoon (bluetooth of hotspot); het bericht
         is hetzelfde. `proof` bewijst dat het apparaat de privésleutel heeft (docs/protocol.md).
+        Een code die al gebruikt is, is voor de cloud niet meer op te zoeken en geeft dus `404`;
+        `409` komt bij een gelijktijdige claim van dezelfde code of als de sleutel bij een actief
+        apparaat hoort.
       security: []
       requestBody:
         required: true
@@ -947,13 +950,20 @@ paths:
           in: query
           description: Versie die het apparaat al heeft; geen nieuwer pakket = 204.
           schema: { type: integer, minimum: 0, default: 0 }
+        - name: If-None-Match
+          in: header
+          description: ETag van het pakket dat het apparaat al heeft (`"v42"`); geen nieuwer pakket = 304.
+          schema: { type: string }
       responses:
         "200":
           description: Pakket, byte voor byte zoals ondertekend opgeslagen.
+          headers:
+            ETag: { description: "Versie van het pakket, bijvoorbeeld \"v42\".", schema: { type: string } }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SettingsPackage" }
         "204": { description: Er is geen nieuwer pakket. }
+        "304": { description: Er is geen nieuwer pakket (bij If-None-Match). }
         "401": { $ref: "#/components/responses/Unauthorized" }
   /v1/device/settings/ack:
     post:
@@ -1035,13 +1045,22 @@ paths:
       tags: [sync]
       operationId: publishDeviceSettings
       summary: Nieuw pakket maken uit de huidige gegevens van de cliënt
+      description: |
+        Er komt alleen een nieuwe versie als de inhoud verschilt van het nieuwste pakket. Bij een
+        ongeldige payload (zie settings-preview) geeft de API 422 met `details.errors`.
       responses:
+        "200":
+          description: Niets veranderd; het nieuwste bestaande pakket.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SettingsPackageSummary" }
         "201":
           description: Ondertekend en klaar om op te halen.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SettingsPackageSummary" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Validation" }
   /v1/devices/{deviceId}/settings/latest:
     get:
@@ -1190,6 +1209,7 @@ paths:
         tweede subprotocol (`slingbag.v1`, `bearer.<token>`).
       parameters:
         - { name: device_id, in: query, description: "Alleen dit apparaat volgen.", schema: { type: string, format: uuid } }
+        - { name: org_id, in: query, description: "Kiest de organisatie (zoals X-Org-Id, die een browser hier niet kan meesturen).", schema: { type: string, format: uuid } }
       responses:
         "101": { description: Overgeschakeld naar WebSocket. }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -1233,6 +1253,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/CommandIssued" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Validation" }
   /v1/devices/{deviceId}/status:
     get:

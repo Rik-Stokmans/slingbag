@@ -73,10 +73,10 @@ type Hub struct {
 	readyOnce sync.Once
 
 	mu      sync.Mutex
-	devices map[string]*deviceConn               // device_id → verbinding op deze instantie
-	staff   map[string]map[*staffConn]struct{}   // org_id → verbonden medewerkers
-	remote  map[string]remotePresence            // device_id → verbonden bij een andere instantie
-	waiters map[string]chan struct{}             // cmd_id → wacht op "afgeleverd"
+	devices map[string]*deviceConn             // device_id → verbinding op deze instantie
+	staff   map[string]map[*staffConn]struct{} // org_id → verbonden medewerkers
+	remote  map[string]remotePresence          // device_id → verbonden bij een andere instantie
+	waiters map[string]chan struct{}           // cmd_id → wacht op "afgeleverd"
 	closed  bool
 }
 
@@ -129,8 +129,8 @@ func NewHub(d *app.Deps, opts Options) *Hub {
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &Hub{
 		opts: opts, db: d.DB, log: log.With("onderdeel", "live", "instantie", opts.InstanceID), now: now,
-		signer:  func() signing.Signer { return d.Signer },
-		ctx:     ctx, cancel: cancel,
+		signer: func() signing.Signer { return d.Signer },
+		ctx:    ctx, cancel: cancel,
 		ready:   make(chan struct{}),
 		devices: map[string]*deviceConn{},
 		staff:   map[string]map[*staffConn]struct{}{},

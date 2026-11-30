@@ -1,36 +1,40 @@
-// Package sync is de eigenaar van: instellingenpakketten en gebeurtenissen (HTTPS en relay via de telefoon).
-//
-// Status: alleen een lege Register-functie. De eigenaar van dit pakket bouwt de logica hier,
-// zonder gedeelde bestanden aan te passen (cmd/api/main.go roept Register al aan).
+// Package sync maakt de instellingenpakketten voor slingbags en ontvangt hun gebeurtenissen,
+// rechtstreeks of doorgegeven door de telefoon (docs/protocol.md, paragraaf 5 en 6).
 //
 // Routes (tag "sync"):
 //
-//	GET   /v1/device/settings                     nieuwste ondertekende pakket (apparaat; 204 als niet nieuwer)
+//	GET   /v1/device/settings                     nieuwste ondertekende pakket (apparaat; 204/304 als niet nieuwer)
 //	POST  /v1/device/settings/ack                 apparaat meldt toegepast of geweigerd
 //	POST  /v1/device/events                       gebeurtenissenbatch (apparaat)
-//	GET   /v1/clients/{clientId}/settings-preview payload die nu gemaakt zou worden (medewerker)
-//	GET   /v1/devices/{deviceId}/settings         uitgegeven versies (medewerker)
-//	POST  /v1/devices/{deviceId}/settings         nieuw pakket publiceren
+//	GET   /v1/clients/{clientId}/settings-preview payload die nu gemaakt zou worden, met validatiefouten
+//	GET   /v1/devices/{deviceId}/settings         uitgegeven versies
+//	POST  /v1/devices/{deviceId}/settings         pakket publiceren (201 nieuw, 200 als er niets veranderd is)
 //	GET   /v1/devices/{deviceId}/settings/latest  nieuwste pakket, voor relay via bluetooth
-//	GET   /v1/devices/{deviceId}/events           gebeurtenissen (medewerker)
-//	GET   /v1/clients/{clientId}/conversations    gesprekssamenvattingen (medewerker)
+//	GET   /v1/devices/{deviceId}/events           gebeurtenissen, nieuwste eerst (cursor = seq)
+//	GET   /v1/clients/{clientId}/conversations    gesprekssamenvattingen (nooit transcripties)
 //	POST  /v1/relay/devices/{deviceId}/events     door de telefoon doorgegeven, apparaat-ondertekende batch
 //	POST  /v1/relay/devices/{deviceId}/settings-ack
-//	POST  /v1/devices/{deviceId}/relay-token      relaytoken (scope log) om via bluetooth het logboek te lezen
+//	POST  /v1/devices/{deviceId}/relay-token      relaytoken (scope log, 5 minuten)
 //
-// Tabellen: settings_packages, device_events, conversation_summaries, devices (versies en ack_seq).
+// Instellingenpakket:
+//   - BuildPayload volgt de mappingtabel in docs/protocol.md 5.3. Activiteiten zijn de vastgepinde
+//     sjabloonversie met per veld de overrides eroverheen; opname is altijd null. Ontbrekende
+//     velden van hulpknop.gebruiker en hulpknop.begeleider krijgen de standaard van de Pi, omdat
+//     de Pi die subobjecten in hun geheel vervangt. Een cliënt zonder profielen krijgt het
+//     standaardprofiel van de Pi.
+//   - ValidatePayload voert dezelfde controles uit als config.validate() op de Pi; een payload
+//     met fouten wordt nooit ondertekend.
+//   - Een nieuwe versie komt er alleen als de canonieke payload verschilt van die in het nieuwste
+//     pakket. De apparaatrij wordt daarbij vergrendeld (FOR UPDATE), zodat versies strikt oplopen.
+//     Het ondertekende pakket wordt als canonieke tekst bewaard en precies zo geleverd.
+//   - Pakketten worden gemaakt bij MarkDirty (voor internal/clients), bij publiceren, bij een
+//     cliëntwissel en anders lui wanneer het apparaat (of de telefoon) het pakket ophaalt. Een nieuw
+//     pakket wordt via de live-hub als settings_available aan het apparaat gemeld.
 //
-// Te bouwen (docs/protocol.md, paragrafen Instellingenpakket en Gebeurtenissen):
-//   - Payload opbouwen volgens de mappingtabel; valideer hem met dezelfde regels als
-//     slingbag/config.py voordat je ondertekent. Versie is strikt oplopend per apparaat.
-//   - Bewaar het ondertekende pakket als tekst (settings_packages.package) en lever precies die bytes.
-//   - Gebeurtenissen: INSERT … ON CONFLICT (device_id, seq) DO NOTHING; antwoord met ack_seq =
-//     hoogste aaneengesloten seq. gesprek_samenvatting-gebeurtenissen gaan ook naar
-//     conversation_summaries; weiger velden die op een transcriptie lijken.
-//   - Relay: verifieer de apparaathandtekening (signing.VerifyEventBatch) en zet via = 'relay'.
-//   - Exporteer MarkDirty(ctx, clientID) voor internal/clients.
-//
-// Algemene regels: alle databasetoegang via db.WithOrgTx met auth.Identity.Scope(); fouten via
-// httpx; routes met Go 1.22-patronen ("GET /v1/…/{id}"); contract eerst in openapi.yaml; tests
-// met testdb (echte PostgreSQL onder RLS).
+// Gebeurtenissen:
+//   - Streng gelezen (onbekende velden, ook in summary, worden geweigerd), hooguit 500 per batch
+//     en 256 KiB. INSERT … ON CONFLICT (device_id, seq) DO NOTHING; ack_seq is de hoogste seq
+//     zonder gat. gesprek_samenvatting gaat ook naar conversation_summaries.
+//   - Relay vereist de handtekening van het apparaat; rechtstreeks wordt een meegestuurde
+//     handtekening ook gecontroleerd.
 package sync

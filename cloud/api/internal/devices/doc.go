@@ -1,32 +1,32 @@
-// Package devices is de eigenaar van: apparaten: koppelen, apparaat-authenticatie en beheer.
-//
-// Status: alleen een lege Register-functie. De eigenaar van dit pakket bouwt de logica hier,
-// zonder gedeelde bestanden aan te passen (cmd/api/main.go roept Register al aan).
+// Package devices regelt het koppelen van slingbags, de apparaat-authenticatie en het beheer
+// van apparaten (docs/protocol.md, paragraaf 3 en 4).
 //
 // Routes (tag "devices"):
 //
-//	POST       /v1/clients/{clientId}/pairing-codes   koppelcode maken (medewerker, admin/begeleider)
+//	POST       /v1/clients/{clientId}/pairing-codes   koppelcode maken (admin, begeleider)
 //	POST       /v1/pairing/claim                      apparaat claimt de code met zijn publieke sleutel
 //	POST       /v1/device/auth/challenge              uitdaging ophalen (apparaat, zonder token)
 //	POST       /v1/device/auth/token                  ondertekende uitdaging inwisselen voor een apparaattoken
-//	GET        /v1/devices                            apparaten van de organisatie
-//	GET/PATCH  /v1/devices/{deviceId}                 naam, cliënt
-//	POST       /v1/devices/{deviceId}/revoke          ontkoppelen
+//	GET        /v1/devices                            apparaten van de organisatie (met online)
+//	GET/PATCH  /v1/devices/{deviceId}                 naam, cliënt (bij een andere cliënt meteen een nieuw pakket)
+//	POST       /v1/devices/{deviceId}/revoke          ontkoppelen (sluit ook de WebSocket)
 //
-// Tabellen: devices, pairing_codes. Opzoeken vóór de organisatie bekend is via
-// slingbag_pairing_lookup en slingbag_device_lookup.
+// Hoe het werkt:
+//   - Koppelcode: 8 tekens uit signing.PairingAlphabet (XXXX-XXXX), PAIRING_CODE_TTL geldig en
+//     eenmalig. Alleen SHA-256 van de genormaliseerde code staat in pairing_codes.
+//   - Claim: het bewijs (signing.VerifyPairingClaim) wordt eerst gecontroleerd; daarna zoekt
+//     slingbag_pairing_lookup de organisatie op. Binnen die organisatie wordt de code met
+//     FOR UPDATE vergrendeld, als gebruikt gemarkeerd en het apparaat aangemaakt.
+//   - Ontkoppelen vervangt de publieke sleutel door een waarde die bij geen privésleutel hoort
+//     (tombstoneKey). Zo kan dezelfde slingbag later met dezelfde sleutel opnieuw koppelen en
+//     krijgt hij een nieuw device_id (met een nieuwe seq-reeks), terwijl de oude gebeurtenissen
+//     bij het oude apparaat blijven.
+//   - Uitdaging en token: de uitdaging is door de cloud ondertekend en wordt niet bewaard; een
+//     gebruikte nonce wordt tot de vervaltijd onthouden (per instantie) tegen herhalen.
+//   - Pogingen per IP-adres zijn begrensd (claim 10, uitdaging en token 30 per minuut, per
+//     instantie). Achter een proxy: TRUST_PROXY_HEADERS=1. api_base in het koppelantwoord komt
+//     uit API_PUBLIC_URL of anders uit het verzoek.
 //
-// Te bouwen (precies volgens docs/protocol.md, paragraaf Koppelen en Apparaat-authenticatie):
-//   - Koppelcode: 8 tekens uit signing.PairingAlphabet, getoond als XXXX-XXXX, standaard 15 minuten
-//     geldig (Config.PairingCodeTTL), eenmalig. Bewaar alleen SHA-256(NormalizePairingCode(code)).
-//   - Claim: signing.VerifyPairingClaim, code als gebruikt markeren, apparaat aanmaken met
-//     public_key en key_fingerprint, antwoord met device_id en de publieke cloudsleutels.
-//     Rate limiting per IP tegen raden van codes.
-//   - Uitdaging en token: signing.Signer.SignChallenge, signing.VerifyChallengeResponse,
-//     signing.Signer.IssueDeviceToken (Config.DeviceTokenTTL).
-//   - Ingetrokken apparaten krijgen geen token meer (RequireDevice controleert dat ook per verzoek).
-//
-// Algemene regels: alle databasetoegang via db.WithOrgTx met auth.Identity.Scope(); fouten via
-// httpx; routes met Go 1.22-patronen ("GET /v1/…/{id}"); contract eerst in openapi.yaml; tests
-// met testdb (echte PostgreSQL onder RLS).
+// devicestest bevat de testopbouw (database, gevulde organisatie, gekoppelde slingbag) die ook
+// sync en live gebruiken.
 package devices

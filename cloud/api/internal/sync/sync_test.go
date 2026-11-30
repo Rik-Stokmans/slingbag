@@ -471,7 +471,7 @@ func TestValidatePayload(t *testing.T) {
 	}
 	cases := map[string]func(*sync.Payload){
 		"Volume moet een geheel getal van 0 tot en met 100 zijn.": func(p *sync.Payload) { p.Volume = 101 },
-		"Kies een bestaand gebruikersprofiel.":                     func(p *sync.Payload) { p.Profiel = "weg" },
+		"Kies een bestaand gebruikersprofiel.":                    func(p *sync.Payload) { p.Profiel = "weg" },
 		"Profiel 'Standaard': spreeksnelheid moet tussen 0.7 en 1.3 liggen.": func(p *sync.Payload) {
 			p.Profielen[0].Spreeksnelheid = 1.5
 		},
