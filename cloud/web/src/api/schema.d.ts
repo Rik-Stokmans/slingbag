@@ -2283,7 +2283,19 @@ export interface components {
         AiMessage: {
             /** @enum {string} */
             role: "system" | "user" | "assistant" | "tool";
-            content?: string | null;
+            /**
+             * @description Tekst, null, of een lijst tekstdelen. De Pi stuurt de systeemprompt als tekstdeel met
+             *     `cache_control` (promptcache van Anthropic via OpenRouter); dat gaat ongewijzigd door.
+             */
+            content?: (string | null) | {
+                /** @constant */
+                type: "text";
+                text: string;
+                cache_control?: {
+                    /** @constant */
+                    type: "ephemeral";
+                };
+            }[];
             tool_calls?: {
                 [key: string]: unknown;
             }[];

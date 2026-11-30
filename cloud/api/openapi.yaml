@@ -2830,7 +2830,28 @@ components:
       required: [role]
       properties:
         role: { type: string, enum: [system, user, assistant, tool] }
-        content: { type: [string, "null"] }
+        content:
+          description: |
+            Tekst, null, of een lijst tekstdelen. De Pi stuurt de systeemprompt als tekstdeel met
+            `cache_control` (promptcache van Anthropic via OpenRouter); dat gaat ongewijzigd door.
+          oneOf:
+            - { type: [string, "null"] }
+            - type: array
+              minItems: 1
+              maxItems: 20
+              items:
+                type: object
+                required: [type, text]
+                additionalProperties: false
+                properties:
+                  type: { const: text }
+                  text: { type: string }
+                  cache_control:
+                    type: object
+                    required: [type]
+                    additionalProperties: false
+                    properties:
+                      type: { const: ephemeral }
         tool_calls: { type: array, items: { type: object, additionalProperties: true } }
         tool_call_id: { type: string }
         name: { type: string }

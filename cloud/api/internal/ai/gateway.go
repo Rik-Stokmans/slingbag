@@ -24,7 +24,7 @@ import (
 // chatMessage is een AiMessage uit het contract. content blijft null als die null was.
 type chatMessage struct {
 	Role       string            `json:"role"`
-	Content    *string           `json:"content"`
+	Content    messageContent    `json:"content"`
 	ToolCalls  []json.RawMessage `json:"tool_calls,omitempty"`
 	ToolCallID string            `json:"tool_call_id,omitempty"`
 	Name       string            `json:"name,omitempty"`
@@ -46,6 +46,81 @@ type chatRequest struct {
 
 var roles = []string{"system", "user", "assistant", "tool"}
 
+// messageContent is de inhoud van een bericht zoals OpenRouter die kent: null, een tekst, of een
+// lijst tekstdelen. De Pi stuurt de systeemprompt als tekstdeel met cache_control (Anthropic-
+// promptcache via OpenRouter); die gaat ongewijzigd door. Andere soorten delen (zoals audio of
+// afbeeldingen) weigert de gateway.
+type messageContent json.RawMessage
+
+// maxContentParts begrenst het aantal tekstdelen per bericht.
+const maxContentParts = 20
+
+type contentPart struct {
+	Type         string `json:"type"`
+	Text         string `json:"text"`
+	CacheControl *struct {
+		Type string `json:"type"`
+	} `json:"cache_control,omitempty"`
+}
+
+func (c messageContent) MarshalJSON() ([]byte, error) {
+	if len(c) == 0 {
+		return []byte("null"), nil
+	}
+	return []byte(c), nil
+}
+
+func (c *messageContent) UnmarshalJSON(data []byte) error {
+	*c = append((*c)[:0], data...)
+	return nil
+}
+
+// parts geeft de tekstdelen (een gewone tekst is één deel), of ok=false als de vorm niet klopt.
+// isNull meldt een ontbrekende of lege (null) inhoud.
+func (c messageContent) parts() (parts []contentPart, isNull, ok bool) {
+	raw := bytes.TrimSpace(c)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil, true, true
+	}
+	switch raw[0] {
+	case '"':
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			return nil, false, false
+		}
+		return []contentPart{{Type: "text", Text: text}}, false, true
+	case '[':
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&parts) != nil || len(parts) == 0 || len(parts) > maxContentParts {
+			return nil, false, false
+		}
+		for _, p := range parts {
+			if p.Type != "text" || (p.CacheControl != nil && p.CacheControl.Type != "ephemeral") {
+				return nil, false, false
+			}
+		}
+		return parts, false, true
+	}
+	return nil, false, false
+}
+
+// text voegt de tekstdelen samen (voor routes die alleen tekst doorgeven, zoals het geheugen).
+func (c messageContent) text() (string, bool) {
+	parts, isNull, ok := c.parts()
+	if !ok || isNull {
+		return "", false
+	}
+	var b bytes.Buffer
+	for i, p := range parts {
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(p.Text)
+	}
+	return b.String(), true
+}
+
 func (c *chatRequest) validate() map[string]string {
 	errs := map[string]string{}
 	if n := len(c.Messages); n < 1 || n > 200 {
@@ -54,6 +129,10 @@ func (c *chatRequest) validate() map[string]string {
 	for _, m := range c.Messages {
 		if !slices.Contains(roles, m.Role) {
 			errs["messages"] = "Elk bericht heeft een rol: system, user, assistant of tool."
+			break
+		}
+		if _, _, ok := m.Content.parts(); !ok {
+			errs["messages"] = "De inhoud van een bericht is tekst, null of een lijst tekstdelen (met eventueel cache_control)."
 			break
 		}
 	}
@@ -498,10 +577,11 @@ func (s *Service) memory(w http.ResponseWriter, r *http.Request) error {
 	}
 	msgs := make([]Message, 0, len(req.Messages))
 	for _, m := range req.Messages {
-		if (m.Role != "system" && m.Role != "user") || m.Content == nil {
+		text, ok := m.Content.text()
+		if (m.Role != "system" && m.Role != "user") || !ok {
 			return httpx.Validation(map[string]string{"messages": "Alleen system- en user-berichten met tekst."})
 		}
-		msgs = append(msgs, Message{Role: m.Role, Content: *m.Content})
+		msgs = append(msgs, Message{Role: m.Role, Content: text})
 	}
 	settings, err := s.settingsFor(ctx)
 	if err != nil {

@@ -220,6 +220,63 @@ func checkPolicy(t *testing.T, call upstreamCall) {
 	}
 }
 
+// De Pi (0.5.1+) stuurt de systeemprompt als tekstdeel met cache_control voor de promptcache van
+// Anthropic. Dat moet ongewijzigd naar OpenRouter; andere soorten delen weigert de gateway.
+func TestChatContentPartsWithCacheControl(t *testing.T) {
+	w := newWorld(t)
+	fixture, _ := os.ReadFile("testdata/chat_stream.sse")
+	w.up.set(func(rw http.ResponseWriter, r *http.Request, body map[string]any) {
+		rw.Header().Set("Content-Type", "text/event-stream")
+		_, _ = rw.Write(fixture)
+	})
+	system := []map[string]any{{"type": "text", "text": "Je bent de hulpknop.", "cache_control": map[string]any{"type": "ephemeral"}}}
+	rec := w.do(t, "POST", "/v1/device/ai/chat", w.devToken, map[string]any{
+		"messages": []map[string]any{{"role": "system", "content": system}, {"role": "user", "content": "Welke dag is het?"},
+			{"role": "assistant", "content": nil, "tool_calls": []map[string]any{{"id": "c1", "type": "function",
+				"function": map[string]any{"name": "klok", "arguments": "{}"}}}},
+			{"role": "tool", "tool_call_id": "c1", "content": "maandag"}},
+		"stream": true, "max_tokens": 200,
+	})
+	if rec.Code != 200 {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	msgs := w.up.last(t).Body["messages"].([]any)
+	first := msgs[0].(map[string]any)["content"].([]any)[0].(map[string]any)
+	if first["text"] != "Je bent de hulpknop." || first["cache_control"].(map[string]any)["type"] != "ephemeral" {
+		t.Fatalf("tekstdeel niet ongewijzigd doorgegeven: %v", msgs[0])
+	}
+	if msgs[2].(map[string]any)["content"] != nil || msgs[1].(map[string]any)["content"] != "Welke dag is het?" {
+		t.Fatalf("null- of tekstinhoud veranderd: %v", msgs)
+	}
+
+	for _, bad := range []any{
+		[]map[string]any{{"type": "image_url", "image_url": map[string]any{"url": "https://x"}}},
+		[]map[string]any{{"type": "text", "text": "x", "cache_control": map[string]any{"type": "altijd"}}},
+		[]map[string]any{},
+		42,
+	} {
+		rec := w.do(t, "POST", "/v1/device/ai/chat", w.devToken, map[string]any{
+			"messages": []map[string]any{{"role": "user", "content": bad}}})
+		if rec.Code != 422 {
+			t.Fatalf("inhoud %v: %d, verwacht 422", bad, rec.Code)
+		}
+	}
+
+	// Het geheugen voegt tekstdelen samen tot gewone tekst.
+	w.up.set(func(rw http.ResponseWriter, r *http.Request, body map[string]any) {
+		rw.Header().Set("Content-Type", "application/json")
+		_, _ = rw.Write([]byte(`{"id":"gen-m","model":"anthropic/claude-sonnet-5.5","choices":[{"message":{"role":"assistant","content":"{}"}}],"usage":{"prompt_tokens":5,"completion_tokens":1,"cost":0.0001}}`))
+	})
+	rec = w.do(t, "POST", "/v1/device/ai/memory", w.devToken, map[string]any{
+		"messages": []map[string]any{{"role": "user", "content": []map[string]any{{"type": "text", "text": "Deel een."}, {"type": "text", "text": "Deel twee."}}}}})
+	if rec.Code != 200 {
+		t.Fatalf("geheugen: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := w.up.last(t).Body["messages"].([]any)[0].(map[string]any)["content"]; got != "Deel een.\nDeel twee." {
+		t.Fatalf("geheugen kreeg %q", got)
+	}
+}
+
 func TestChatStreamPassthroughAndCost(t *testing.T) {
 	w := newWorld(t)
 	fixture, _ := os.ReadFile("testdata/chat_stream.sse")
