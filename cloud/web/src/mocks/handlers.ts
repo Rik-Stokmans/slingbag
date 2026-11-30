@@ -30,7 +30,7 @@ const noContent = () => new HttpResponse(null, { status: 204 });
 
 // ------------------------------------------------------------------ inloggen
 
-function encodeToken(identity: Identity): string {
+export function encodeToken(identity: Identity): string {
   return `demo.${btoa(unescape(encodeURIComponent(JSON.stringify(identity))))}`;
 }
 

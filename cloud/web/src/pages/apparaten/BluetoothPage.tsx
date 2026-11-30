@@ -228,6 +228,8 @@ function SetupPanel() {
   );
 }
 
+const AUTO_SYNC_MS = 60_000;
+
 function BridgePanel() {
   const ble = useBluetooth();
   const { canEdit } = usePermissions();
@@ -240,7 +242,26 @@ function BridgePanel() {
   const { api } = useAuth();
   const device = useLoad(() => api.GET("/v1/devices/{deviceId}", { params: { path: { deviceId: bridge.deviceId } } }), [api, bridge.deviceId]);
 
+  const [auto, setAuto] = useState(true);
+
   useEffect(() => bridge.onLog(setLog), [bridge]);
+
+  // Automatisch doorgeven: bij verbinden eerst instellingen en logboek, daarna elke minuut het logboek.
+  // De brug voert bluetoothacties na elkaar uit, dus dit botst niet met de knoppen.
+  useEffect(() => {
+    if (!auto || !canEdit) return;
+    let stopped = false;
+    void (async () => {
+      await syncSettings();
+      if (!stopped) await events.run(() => bridge.syncEvents());
+    })();
+    const timer = setInterval(() => void events.run(() => bridge.syncEvents()), AUTO_SYNC_MS);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auto, canEdit, bridge]);
 
   async function syncSettings() {
     setSettingsResult(null);
@@ -281,6 +302,12 @@ function BridgePanel() {
             </button>
             <ActionFeedback action={events} />
           </div>
+          {canEdit && (
+            <label className="checkbox">
+              <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
+              Automatisch doorgeven (bij verbinden en daarna elke minuut het logboek)
+            </label>
+          )}
           <label className="checkbox">
             <input
               type="checkbox"

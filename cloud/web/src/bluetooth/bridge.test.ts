@@ -146,6 +146,33 @@ describe("brug: logboek", () => {
     expect(callsTo(`POST /v1/relay/devices/${DEVICE}/events`)).toHaveLength(1);
     expect(bridge.log[0]?.text).toMatch(/mist gebeurtenissen/);
   });
+
+  it("laat twee gelijktijdige acties niet door elkaar lopen op de bluetoothverbinding", async () => {
+    const sim = new SimulatedSlingbag({ deviceId: DEVICE, events: events(1, 30), maxChunk: 20 });
+    const received = new Set<number>();
+    const { api } = fakeApi({
+      [`POST /v1/devices/${DEVICE}/relay-token`]: () => json(relayToken(), 201),
+      [`POST /v1/relay/devices/${DEVICE}/events`]: (body) => {
+        const batch = JSON.parse(body) as Schemas["SignedEventBatch"];
+        for (const e of batch.events) received.add(e.seq);
+        let ack = 0;
+        while (received.has(ack + 1)) ack++;
+        return json({ accepted: batch.events.length, duplicates: 0, ack_seq: ack });
+      },
+    });
+    const bridge = new Bridge(api, await connect(sim), DEVICE, { logBatchSize: 10 });
+
+    // Twee keer tegelijk starten (bijvoorbeeld automatisch én via de knop): beide lukken, na elkaar.
+    const [first, second] = await Promise.all([bridge.syncEvents(), bridge.syncEvents()]);
+    expect(first.ackSeq).toBe(30);
+    expect(second.ackSeq).toBe(30);
+    expect(received.size).toBe(30);
+    // De tweede ronde begon pas na de eerste, en vanaf de laatste ack_seq van de cloud.
+    const cursors = sim.received.filter((r) => r.name === "logboek").map((r) => JSON.parse(r.text).after_seq);
+    expect(cursors).toEqual([0, 10, 20, 30, 30]);
+    expect(second.batches).toBe(0);
+    expect(bridge.log.some((l) => l.kind === "fout")).toBe(false);
+  });
 });
 
 describe("brug: opdrachten en status", () => {

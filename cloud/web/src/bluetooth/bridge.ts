@@ -56,6 +56,10 @@ export class Bridge {
   private statusTimer: ReturnType<typeof setTimeout> | null = null;
   private relayToken: { token: Schemas["RelayToken"]; fetchedAt: number } | null = null;
   private readonly logListeners = new Set<(entries: BridgeLogEntry[]) => void>();
+  /** Eén bluetoothactie tegelijk: frames van twee leesacties op het logboek mogen niet door elkaar lopen. */
+  private queue: Promise<unknown> = Promise.resolve();
+  /** Laatste ack_seq van de cloud; de volgende leesronde begint daar (8.5). */
+  private lastAck = 0;
   readonly log: BridgeLogEntry[] = [];
   /** Status doorgeven aan de cloud (kan de gebruiker uitzetten). */
   forwardStatus = true;
@@ -154,8 +158,26 @@ export class Bridge {
     if (error) this.note("fout", `Status doorgeven mislukt: ${errorMessage(error)}`);
   }
 
+  /** Voert `fn` uit zodra eerdere bluetoothacties klaar zijn (ook als die mislukten). */
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Eerst instellingen naar de slingbag, dan het logboek naar de cloud (bij verbinden en op verzoek). */
+  async syncAll(): Promise<{ settings: SettingsSyncResult; events: EventsSyncResult }> {
+    const settings = await this.syncSettings();
+    const events = await this.syncEvents();
+    return { settings, events };
+  }
+
   /** Instellingen: versie op de slingbag vergelijken en zo nodig het pakket uit de cloud doorgeven. */
-  async syncSettings(): Promise<SettingsSyncResult> {
+  syncSettings(): Promise<SettingsSyncResult> {
+    return this.exclusive(() => this.doSyncSettings());
+  }
+
+  private async doSyncSettings(): Promise<SettingsSyncResult> {
     const current = (await this.conn.readJson("instellingenversie")) as SettingsVersion | null;
     if (!current) throw new BridgeError("De slingbag gaf zijn instellingenversie niet door.");
     if (current.device_id && current.device_id !== this.deviceId) {
@@ -202,8 +224,12 @@ export class Bridge {
    * Logboek: met een relaytoken en een cursor gebeurtenissen van de slingbag lezen en ongewijzigd
    * aan de cloud geven, tot de slingbag niets nieuws meer heeft (8.5).
    */
-  async syncEvents(options: { afterSeq?: number; maxRounds?: number } = {}): Promise<EventsSyncResult> {
-    let afterSeq = options.afterSeq ?? 0;
+  syncEvents(options: { afterSeq?: number; maxRounds?: number } = {}): Promise<EventsSyncResult> {
+    return this.exclusive(() => this.doSyncEvents(options));
+  }
+
+  private async doSyncEvents(options: { afterSeq?: number; maxRounds?: number }): Promise<EventsSyncResult> {
+    let afterSeq = options.afterSeq ?? this.lastAck;
     const maxRounds = options.maxRounds ?? 50;
     const total: EventsSyncResult = { batches: 0, accepted: 0, duplicates: 0, ackSeq: afterSeq };
 
@@ -235,6 +261,7 @@ export class Bridge {
       }
       afterSeq = data.ack_seq;
     }
+    this.lastAck = Math.max(this.lastAck, total.ackSeq);
     if (total.batches === 0) this.note("info", "Geen nieuwe gebeurtenissen op de slingbag.");
     return total;
   }
@@ -249,7 +276,7 @@ export class Bridge {
     if (error || !data) throw new BridgeError(errorMessage(error));
     const viaBluetooth = alwaysBluetooth || data.delivery === "relay_nodig";
     if (viaBluetooth) {
-      await this.conn.send("opdracht", data.token);
+      await this.exclusive(() => this.conn.send("opdracht", data.token));
       this.note("info", `Opdracht ${data.token.command} via bluetooth naar de slingbag gestuurd.`);
     }
     return { cmdId: data.token.cmd_id, delivery: data.delivery, viaBluetooth };
