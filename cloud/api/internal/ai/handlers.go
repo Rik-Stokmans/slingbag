@@ -106,7 +106,8 @@ func (s *Service) listModels(w http.ResponseWriter, r *http.Request) error {
 // hooguit max lang.
 func ParseRange(r *http.Request, now time.Time, def, max time.Duration) (time.Time, time.Time, error) {
 	q := r.URL.Query()
-	to, from := now, time.Time{}
+	to := now
+	var from time.Time
 	errs := map[string]string{}
 	if v := q.Get("to"); v != "" {
 		t, err := time.Parse(time.RFC3339, v)

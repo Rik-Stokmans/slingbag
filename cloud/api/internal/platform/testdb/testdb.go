@@ -15,6 +15,11 @@
 // PG_BIN, PATH en bekende mappen (/opt/homebrew/bin, /usr/local/bin, /usr/lib/postgresql/*/bin).
 // Zet TESTDB_REQUIRED=1 om te falen in plaats van over te slaan als ze ontbreken (CI).
 // De cluster staat in een tijdelijke map onder TMPDIR en luistert alleen op 127.0.0.1.
+//
+// Met TESTDB_URL (bijvoorbeeld postgres://postgres@localhost:5432/postgres?sslmode=disable) gebruiken
+// de tests een bestaande server, zoals een servicecontainer in CI, in plaats van zelf een cluster te
+// starten. De gebruiker moet superuser zijn en de app-rol moet zonder wachtwoord kunnen inloggen
+// (trust); elke test krijgt daar ook een eigen database die na afloop verdwijnt.
 package testdb
 
 import (
@@ -145,6 +150,15 @@ func freePort() (int, error) {
 
 func start() *cluster {
 	c := &cluster{}
+	if external := os.Getenv("TESTDB_URL"); external != "" {
+		u, err := url.Parse(external)
+		if err != nil || u.Host == "" {
+			c.err = fmt.Errorf("TESTDB_URL is geen geldige postgres-URL")
+			return c
+		}
+		c.baseURL = (&url.URL{Scheme: u.Scheme, User: u.User, Host: u.Host}).String()
+		return c
+	}
 	bin, err := findBinDir()
 	if err != nil {
 		c.skip = err.Error()
@@ -198,7 +212,9 @@ func (c *cluster) stop() {
 
 func (c *cluster) url(db, user string) string {
 	u, _ := url.Parse(c.baseURL)
-	u.User = url.User(user)
+	if u.User == nil || u.User.Username() != user {
+		u.User = url.User(user) // andere gebruiker: zonder wachtwoord (trust)
+	}
 	u.Path = "/" + db
 	q := u.Query()
 	q.Set("sslmode", "disable")
@@ -225,7 +241,10 @@ func New(t testing.TB) *DB {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	name := "t" + strconv.FormatInt(time.Now().UnixNano()%1e9, 36) + "_" + strconv.FormatInt(counter.Add(1), 10)
+	// Met een gedeelde server (TESTDB_URL) draaien meer testprocessen tegelijk: het proces-id
+	// houdt de namen uniek.
+	name := "t" + strconv.FormatInt(time.Now().UnixNano()%1e9, 36) + "_" + strconv.Itoa(os.Getpid()) + "_" +
+		strconv.FormatInt(counter.Add(1), 10)
 	root, err := pgxpool.New(ctx, shared.url("postgres", "postgres"))
 	if err != nil {
 		t.Fatalf("testdb: verbinden: %v", err)
@@ -261,7 +280,7 @@ func New(t testing.TB) *DB {
 			CREATE ROLE `+AppLoginRole+` LOGIN NOSUPERUSER NOBYPASSRLS IN ROLE slingbag_app;
 		END IF; END $$`)
 	roleOnce.Unlock()
-	if err != nil {
+	if err != nil && !isDuplicateRole(err) {
 		t.Fatalf("testdb: inlogrol maken: %v", err)
 	}
 	if d.App, err = pgxpool.New(ctx, d.AppURL); err != nil {
@@ -271,6 +290,12 @@ func New(t testing.TB) *DB {
 		t.Fatalf("testdb: app-rol kan niet verbinden: %v", err)
 	}
 	return d
+}
+
+// isDuplicateRole: een ander testproces maakte de rol net tegelijk aan (alleen met TESTDB_URL).
+func isDuplicateRole(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "42710") || (strings.Contains(msg, "23505") && strings.Contains(msg, "pg_authid"))
 }
 
 // LogTail geeft het einde van het PostgreSQL-log, handig bij een onverwachte fout.

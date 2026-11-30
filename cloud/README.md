@@ -12,9 +12,12 @@ cloud/
     openapi.yaml  contract voor alle domeinen (leidend)
     migrations/   SQL-schema
   web/          web-app voor medewerkers: Vite + React + TypeScript, installeerbaar als PWA
+  e2e/          rooktest van het hele platform (zie docs/e2e-rooktest.md)
+infra/          Bicep voor Azure (Container Apps, Static Web Apps, PostgreSQL, Key Vault); niet uitgerold
 docs/
   protocol.md              syncprotocol Pi ↔ cloud (ook via Bluetooth)
   protocol-testvectors.json  Ed25519-testvectoren voor Go én Python
+  e2e-rooktest.md          rooktest: stappen en laatste resultaat
 ```
 
 ```
@@ -68,7 +71,9 @@ cd cloud/api && make test && make run
 cd cloud/web && npm install && npm run dev
 ```
 
-Open `http://localhost:5173` en log in met de ontwikkel-login (een e-mailadres, een korte organisatienaam en een rol).
+Open `http://localhost:5173` en log in met de ontwikkel-login (een e-mailadres, een korte organisatienaam en een rol). `cloud/web/.env.development` zet de web-app op de echte API; `npm run demo` gebruikt de nep-API in de browser.
+
+Alles samen testen (API, database, nep-OpenRouter en een gesimuleerde slingbag): `cloud/e2e/rooktest.sh`, zie [`docs/e2e-rooktest.md`](../docs/e2e-rooktest.md).
 
 ## Nog af te spreken
 

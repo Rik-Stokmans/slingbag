@@ -402,7 +402,7 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
             check(forbidden not in items[0], f"onverwacht veld {forbidden} in de samenvatting")
         ctx["summary"] = items[0]
         ctx["types"] = sorted(types)
-    do("Gebeurtenissen (idempotent per seq) en gesprekssamenvatting zonder namen in de cloud", events)
+    do("Gebeurtenissen en gesprekssamenvatting (zonder namen of gesprekstekst) in de cloud", events)
 
     # 11. Trends --------------------------------------------------------------------------------
     def trends():

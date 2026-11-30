@@ -8,7 +8,8 @@ Het contract staat in [`openapi.yaml`](openapi.yaml) (OpenAPI 3.1) en is leidend
 
 | Onderdeel | Status |
 |---|---|
-| `cmd/api` | Werkt: configuratie, logging, migraties bij de start, health (`/healthz`, `/readyz`), publieke sleutels (`/v1/cloud-keys`), netjes afsluiten. |
+| `cmd/api` | Werkt: configuratie, logging, migraties bij de start, health (`/healthz`, `/readyz`), publieke sleutels (`/v1/cloud-keys`), alle domeinpakketten aangesloten, netjes afsluiten (planner, live-hub en databasepool). Een wijziging aan een cliënt (`clients.OnChange`) laat `sync.MarkDirty` meteen een nieuw pakket maken en aan de slingbag melden. Een test controleert dat elke operatie uit het contract een route heeft. |
+| `Dockerfile` | Meertraps: bouwen met `golang:1.26`, draaien op `distroless/static` als niet-root, migraties en tijdzonegegevens ingebed. Lokaal niet gebouwd (geen Docker); de workflow `cloud.yml` bouwt het image. Uitrollen: zie [`infra/README.md`](../../infra/README.md). |
 | `internal/platform/*` | Werkt en is getest: config, database met RLS-scope, migraties, auth (OIDC en ontwikkel-login), HTTP-hulpmiddelen, testdatabase. |
 | `internal/signing` | Werkt en is getest tegen de testvectoren: canonieke JSON en alle ondertekende berichten van het protocol. |
 | `migrations/0001_schema.sql` | Volledig schema voor alle domeinen, met RLS op elke tabel van een organisatie. `0009_trends_planner.sql` voegt een functie toe waarmee de planner van de weekoverzichten de actieve organisaties vindt. |
@@ -108,11 +109,18 @@ make testvectors   # docs/protocol-testvectors.json opnieuw maken
 
 Databasetests starten zelf een wegwerp-PostgreSQL (`internal/platform/testdb`): `initdb` in een tijdelijke map, luisteren op een vrije poort op 127.0.0.1, migraties uitvoeren en per test een verse database. Na afloop wordt de cluster gestopt en de map verwijderd. De binaries worden gezocht via `PG_BIN`, `PATH`, `/opt/homebrew/bin`, `/usr/local/bin` en `/usr/lib/postgresql/*/bin`; ontbreken ze, dan slaan de databasetests over.
 
+Met `TESTDB_URL` (bijvoorbeeld `postgres://postgres@localhost:5432/postgres?sslmode=disable`) gebruiken de tests een bestaande server, zoals de PostgreSQL-servicecontainer in de workflow `cloud.yml`. Maak daar vooraf de rollen `slingbag_app` en `slingbag_api` aan, omdat de testpakketten tegelijk draaien.
+
+`golangci-lint` (v2, instellingen in `.golangci.yml`) draait in de workflow; lokaal: `golangci-lint run ./...`.
+
+De rooktest van het hele platform (API, PostgreSQL, nep-OpenRouter en een gesimuleerde slingbag) staat in [`docs/e2e-rooktest.md`](../../docs/e2e-rooktest.md).
+
 Belangrijke tests:
 
 - `internal/platform/db/rls_test.go`: vult twee organisaties via de app-rol en bewijst dat de ene niets van de andere ziet of kan wijzigen, in elke tabel; controleert ook dat elke tabel met `org_id` RLS heeft (bewaakt toekomstige migraties).
 - `internal/signing`: canonieke JSON, ondertekenen, domeinscheiding, en controle van het testvectorbestand (actueel én onafhankelijk nagerekend).
 - `cmd/api/openapi_test.go`: elke operatie heeft precies één eigenaar-tag, unieke operationId's, alle `$ref`'s bestaan.
+- `cmd/api/openapi_test.go` (`TestEveryOperationHasRoute`): geen operatie uit het contract zonder route.
 - `internal/org`, `internal/templates`, `internal/clients`: via de HTTP-API (met `internal/org/orgtest`) dat organisatie B voor elke route van organisatie A "niet gevonden" krijgt, dat `alleen_lezen` elke schrijfroute geweigerd krijgt, en dat de naam van een cliënt nooit in het log of het auditlog komt.
 
 ## Afspraken voor domeinpakketten
@@ -135,4 +143,4 @@ Belangrijke tests:
 
 ## Hosting (doel, niet uitgerold)
 
-Het beoogde doel is Azure: de API als container in Azure Container Apps, de web-app in Azure Static Web Apps en PostgreSQL Flexible Server. Er is nog niets uitgerold en er zijn geen infra-bestanden.
+Het beoogde doel is Azure: de API als container in Azure Container Apps, de web-app in Azure Static Web Apps en PostgreSQL Flexible Server, met de geheimen in Key Vault. De Bicep-code en de stappen staan in [`infra/`](../../infra/README.md); er is nog niets uitgerold. De workflow [`cloud.yml`](../../.github/workflows/cloud.yml) test de API (met een PostgreSQL-servicecontainer), draait golangci-lint, bouwt het image, test en bouwt de web-app en controleert de Bicep-code. De bestaande workflows van de slingbag blijven ongewijzigd.

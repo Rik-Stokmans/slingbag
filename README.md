@@ -47,7 +47,8 @@ Hetzelfde commando werkt de software later bij naar de nieuwste release.
 | `slingbag/begeleider.py` | Bereikbaarheid van de begeleider en optionele pushmelding | hulpknop |
 | `slingbag/cloud/` | Koppeling met het cloudplatform: apparaatsleutel, koppelen, instellingenpakketten, outbox, live-opdrachten (WebSocket), Bluetooth via de telefoon en de AI-gateway (zie [Cloudkoppeling](#cloudkoppeling-060)) | platform |
 | `slingbag/cloud_keys.json` | Publieke cloudsleutels en API-adressen die deze softwareversie vertrouwt | platform |
-| `docs/` | Syncprotocol tussen slingbag en cloud, met testvectoren voor Go en Python | platform |
+| `docs/` | Syncprotocol tussen slingbag en cloud, met testvectoren voor Go en Python, en de [rooktest](docs/e2e-rooktest.md) van het hele platform | platform |
+| `cloud/`, `infra/` | Cloudplatform voor zorgorganisaties (Go-API, web-app, rooktest) en de Azure-infrastructuur als Bicep, nog niet uitgerold (zie [`cloud/README.md`](cloud/README.md)) | platform |
 | `web/` | Begeleidersapp (web-app voor de telefoon), plus `koppelen.html` voor de eerste installatie via de hotspot | FR-07 |
 | `vendor/` | Piper-engine (Linux arm64) en drie Nederlandse stemmen; niet in de repository, `deploy/download-vendor.sh` haalt ze op en controleert ze met `SHA256SUMS` | FR-01, FR-08 |
 | `install.sh` | Installatie vanaf de nieuwste release | — |
