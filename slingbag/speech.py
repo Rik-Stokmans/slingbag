@@ -48,15 +48,17 @@ class PiperEngine:
     def voices(self) -> list[str]:
         return sorted(p.name[: -len(".onnx")] for p in self.voices_dir.glob("*.onnx"))
 
-    def synthesize(self, text: str, voice: str, out_path: Path) -> None:
+    def synthesize(self, text: str, voice: str, out_path: Path, speed: float = 1.0) -> None:
         cmd = self.command()
         model = self.voices_dir / f"{voice}.onnx"
         if cmd is None or not model.exists():
             raise SpeechUnavailable(f"Spraakengine of stem '{voice}' is niet geïnstalleerd.")
         tmp = out_path.with_suffix(".part")
+        # Piper regelt het tempo met de klankduur: 0,8 is sneller, 1,25 is langzamer.
+        tempo = [] if speed == 1.0 else ["--length_scale", f"{length_scale(speed):.3f}"]
         try:
             result = subprocess.run(
-                [*cmd, "--model", str(model), "--output_file", str(tmp)],
+                [*cmd, "--model", str(model), "--output_file", str(tmp), *tempo],
                 input=text.replace("\n", " ").encode("utf-8"),
                 capture_output=True,
                 timeout=180,
@@ -86,15 +88,22 @@ class SpeechLibrary:
 
     # --- opzoeken en genereren -------------------------------------------------
 
-    def cache_path(self, text: str, voice: str) -> Path:
-        digest = hashlib.sha1(f"{voice}\n{text.strip()}".encode("utf-8")).hexdigest()[:20]
+    def cache_path(self, text: str, voice: str, speed: float = 1.0) -> Path:
+        # Op normale snelheid dezelfde sleutel als vóór 0.5.0, zodat bestaande spraak geldig blijft.
+        speed = normalize_speed(speed)
+        key = voice if speed == 1.0 else f"{voice}@{speed:.2f}"
+        digest = hashlib.sha1(f"{key}\n{text.strip()}".encode("utf-8")).hexdigest()[:20]
         return self.cache_dir / f"{digest}.wav"
 
     def recording_path(self, recording_id: str) -> Path:
         return self.recordings_dir / f"{recording_id}.wav"
 
-    def resolve(self, item: dict | str, voice: str, generate: bool = True) -> Path:
-        """Geeft het WAV-bestand voor een tekst of opname; een eigen opname gaat voor."""
+    def resolve(self, item: dict | str, voice: str, generate: bool = True, speed: float = 1.0) -> Path:
+        """Geeft het WAV-bestand voor een tekst of opname; een eigen opname gaat voor.
+
+        ``speed`` geldt alleen voor gegenereerde spraak; een eigen opname klinkt altijd zoals opgenomen.
+        """
+        speed = normalize_speed(speed)
         if isinstance(item, str):
             item = {"tekst": item, "opname": None}
         if item.get("opname"):
@@ -106,26 +115,33 @@ class SpeechLibrary:
         text = (item.get("tekst") or "").strip()
         if not text:
             raise SpeechUnavailable("Er is geen tekst of opname ingesteld.")
-        path = self.cache_path(text, voice)
+        path = self.cache_path(text, voice, speed)
         if path.exists():
             return path
         if not generate:
             raise SpeechUnavailable(f"Spraak voor '{text[:40]}' is nog niet voorbereid.")
         with self._synth_lock:
             if not path.exists():
-                self.engine.synthesize(text, voice, path)
+                if speed == 1.0:
+                    self.engine.synthesize(text, voice, path)
+                else:
+                    self.engine.synthesize(text, voice, path, speed=speed)
         return path
 
-    def is_ready(self, item: dict | str, voice: str) -> bool:
+    def is_ready(self, item: dict | str, voice: str, speed: float = 1.0) -> bool:
         try:
-            self.resolve(item, voice, generate=False)
+            self.resolve(item, voice, generate=False, speed=speed)
             return True
         except SpeechUnavailable:
             return False
 
     def prepare_async(self, items: list, voice: str) -> None:
-        """Genereert ontbrekende spraak op de achtergrond na het opslaan van instellingen."""
-        todo = [i for i in items if not self.is_ready(i, voice)]
+        """Genereert ontbrekende spraak op de achtergrond na het opslaan van instellingen.
+
+        Een item is een tekst, een tekst/opname-object of een paar ``(item, snelheid)``.
+        """
+        jobs = [i if isinstance(i, tuple) else (i, 1.0) for i in items]
+        todo = [(i, s) for i, s in jobs if not self.is_ready(i, voice, s)]
         with self._progress_lock:
             # Een nieuwe ronde vervangt een lopende ronde; die stopt bij het volgende item.
             self._generation += 1
@@ -135,12 +151,12 @@ class SpeechLibrary:
             return
 
         def work():
-            for item in todo:
+            for item, speed in todo:
                 with self._progress_lock:
                     if generation != self._generation:
                         return
                 try:
-                    self.resolve(item, voice)
+                    self.resolve(item, voice, speed=speed)
                 except (SpeechUnavailable, subprocess.TimeoutExpired, OSError) as exc:
                     log.warning("Voorbereiden mislukt: %s", exc)
                     with self._progress_lock:
@@ -189,6 +205,20 @@ class SpeechLibrary:
 
     def delete_recording(self, recording_id: str) -> None:
         self.recording_path(recording_id).unlink(missing_ok=True)
+
+
+def normalize_speed(speed) -> float:
+    """Rondt af op 0,05, zodat kleine verschillen geen nieuwe spraakbestanden opleveren."""
+    try:
+        value = round(float(speed) * 20) / 20
+    except (TypeError, ValueError):
+        return 1.0
+    return min(1.5, max(0.5, value))
+
+
+def length_scale(speed: float) -> float:
+    """Spreeksnelheid (1,2 = 20% sneller) omgerekend naar Piper's klankduur."""
+    return 1.0 / normalize_speed(speed)
 
 
 def wav_duration(path: Path) -> float:

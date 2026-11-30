@@ -51,8 +51,29 @@
       </div>
 
       <div class="card">
+        <h2>Tijdens de sessie</h2>
+        <label>Gebruiker
+          <select id="live-profiel" aria-label="Gebruikersprofiel"></select>
+        </label>
+        <div class="subhead">Volume</div>
+        <div class="volume-row">
+          <button id="volume-min" aria-label="Zachter">− Zachter</button>
+          <output id="live-volume">—</output>
+          <button id="volume-plus" aria-label="Harder">+ Harder</button>
+        </div>
+        <p class="muted small">Werkt meteen, ook midden in een sessie, en wordt bewaard. Laat de laatste zin opnieuw horen met geel bij de testknoppen.</p>
+        <div class="subhead">Ik heb geholpen</div>
+        <div class="help-marks">
+          <button data-hulp="aanwijzing">Iets gezegd</button>
+          <button data-hulp="voorgedaan">Voorgedaan</button>
+          <button data-hulp="overgenomen">Overgenomen</button>
+        </div>
+        <p class="muted small">Komt in het logboek bij de huidige stap, zodat je achteraf ziet wat de slingbag deed en wat een begeleider deed.</p>
+      </div>
+
+      <div class="card">
         <h2>Testknoppen</h2>
-        <p class="muted">Werken hetzelfde als de knoppen op de slingbag.</p>
+        <p class="muted">Werken hetzelfde als de knoppen op de slingbag. Twee keer geel: herhalen met uitleg van de knoppen.</p>
         <div class="testpad">
           <button class="pad groen" data-knop="groen">Ja<br><small>volgende</small></button>
           <button class="pad geel" data-knop="geel">Later<br><small>herhaal</small></button>
@@ -215,7 +236,19 @@
         </label>
         <button id="stem-test">Laat horen op de slingbag</button>
         <label class="switch"><input id="aandachtsgeluid" type="checkbox"> Zacht geluidje vóór een uitnodiging</label>
-        <label class="switch"><input id="knopuitleg" type="checkbox"> Knoppen uitleggen bij uitnodiging en eerste stap</label>
+        <label>Statuslampje
+          <select id="lampje">
+            <option value="normaal">Normaal (knippert bij een uitnodiging)</option>
+            <option value="discreet">Discreet (zwak, knippert niet)</option>
+            <option value="uit">Uit</option>
+          </select>
+        </label>
+      </div>
+      <div class="card">
+        <h2>Gebruikers</h2>
+        <p class="muted small">Stem per gebruiker het tempo en de hoeveelheid uitleg af. Kies op het tabblad Nu wie de slingbag gebruikt. Het logboek bewaart alleen de code van het profiel, geen naam; gebruik bij een test bijvoorbeeld "Deelnemer 1".</p>
+        <div id="profielen"></div>
+        <button id="nieuw-profiel" class="small">+ Gebruiker</button>
       </div>
       <div class="card">
         <h2>Speaker</h2>
@@ -235,7 +268,7 @@
       </div>
       <div class="card">
         <h2>Wachttijden</h2>
-        <label>Wachten op antwoord (seconden)<input id="t-antwoord" type="number" min="10" max="600"></label>
+        <p class="muted small">Wachten op antwoord stel je per gebruiker in (hierboven).</p>
         <label>Later vragen na (minuten)<input id="t-uitstel" type="number" min="1" max="240"></label>
         <label>Pauze stopt na (minuten)<input id="t-pauze" type="number" min="1" max="240"></label>
         <label>Sessie stopt zonder knopdruk na (minuten)<input id="t-sessie" type="number" min="5" max="480"></label>

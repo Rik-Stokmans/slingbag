@@ -18,12 +18,18 @@ DEFAULT_CONFIG = {
     # Taal van alles wat de slingbag zegt: "nl" of "en" (zie taal.py). De app zelf blijft Nederlands.
     "taal": "nl",
     "stem_en": "en_US-lessac-medium",
-    "knopuitleg": True,
     "aandachtsgeluid": True,
+    # Statuslampje: "normaal", "discreet" (zwak en zonder knipperen) of "uit" (zie hardware.py).
+    "lampje": "normaal",
+    # Begeleiding per gebruiker: tempo, wachttijd en hoeveel uitleg. "profiel" is het actieve profiel.
+    "profiel": "standaard",
+    "profielen": [
+        {"id": "standaard", "naam": "Standaard", "spreeksnelheid": 1.0, "antwoord_wachttijd_s": 60,
+         "knopuitleg": True, "korte_stappen": False}
+    ],
     # Uitgang: "aux" = 3,5mm-aansluiting, "bluetooth" = gekoppelde bluetoothspeaker (zie bluetooth.py).
     "speaker": {"soort": "aux", "adres": "", "naam": "", "wakker_houden": True},
     "tijden": {
-        "antwoord_wachttijd_s": 60,
         "uitstel_min": 15,
         "pauze_max_min": 30,
         "sessie_max_min": 90,
@@ -87,8 +93,11 @@ _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 _TOPIC = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _MAC = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 _MODEL = re.compile(r"^[a-z0-9~][a-z0-9._~:/-]{2,99}$")
+LAMPJE = ("normaal", "discreet", "uit")
+SPREEKSNELHEID = (0.7, 1.3)
+ANTWOORD_WACHTTIJD = (10, 600)
+KORT_MAX = 200
 _LIMITS = {
-    "antwoord_wachttijd_s": (10, 600),
     "uitstel_min": (1, 240),
     "pauze_max_min": (1, 240),
     "sessie_max_min": (5, 480),
@@ -111,6 +120,74 @@ def _check_item(item, where: str, errors: list[str], required: bool = True) -> N
         errors.append(f"{where}: vul een tekst in of voeg een opname toe.")
     if opname is not None and not (isinstance(opname, str) and _ID.match(opname)):
         errors.append(f"{where}: ongeldige verwijzing naar opname.")
+
+
+def _check_short(step, where: str, errors: list[str]) -> None:
+    """Optionele korte formulering van een stap, voor gebruikers die de activiteit al kennen."""
+    if not isinstance(step, dict) or step.get("kort") is None:
+        return
+    if not isinstance(step["kort"], str) or len(step["kort"]) > KORT_MAX:
+        errors.append(f"{where}: korte versie moet tekst zijn van hooguit {KORT_MAX} tekens.")
+
+
+def _validate_profiles(config: dict, errors: list[str]) -> None:
+    profiles = config.get("profielen")
+    if not isinstance(profiles, list) or not profiles:
+        errors.append("Voeg minstens één gebruikersprofiel toe.")
+        return
+    ids = set()
+    for index, prof in enumerate(profiles, start=1):
+        if not isinstance(prof, dict):
+            errors.append(f"Profiel {index} is ongeldig.")
+            continue
+        name = prof.get("naam") if isinstance(prof.get("naam"), str) and prof["naam"].strip() else None
+        where = f"Profiel '{name}'" if name else f"Profiel {index}"
+        if name is None or len(name) > 40:
+            errors.append(f"{where}: geef een naam van hooguit 40 tekens.")
+        if not isinstance(prof.get("id"), str) or not _ID.match(prof["id"]):
+            errors.append(f"{where}: ongeldige id.")
+        elif prof["id"] in ids:
+            errors.append(f"{where}: id '{prof['id']}' komt dubbel voor.")
+        ids.add(prof.get("id"))
+        speed = prof.get("spreeksnelheid")
+        low, high = SPREEKSNELHEID
+        if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not low <= speed <= high:
+            errors.append(f"{where}: spreeksnelheid moet tussen {low} en {high} liggen.")
+        wait = prof.get("antwoord_wachttijd_s")
+        low, high = ANTWOORD_WACHTTIJD
+        if isinstance(wait, bool) or not isinstance(wait, int) or not low <= wait <= high:
+            errors.append(f"{where}: wachten op antwoord moet tussen {low} en {high} seconden liggen.")
+        for key in ("knopuitleg", "korte_stappen"):
+            if not isinstance(prof.get(key), bool):
+                errors.append(f"{where}: '{key}' moet aan of uit zijn.")
+    if config.get("profiel") not in ids:
+        errors.append("Kies een bestaand gebruikersprofiel.")
+
+
+def active_profile(config: dict) -> dict:
+    """Het gekozen gebruikersprofiel; valt terug op het eerste (of de standaard) als dat ontbreekt."""
+    profiles = config.get("profielen") or DEFAULT_CONFIG["profielen"]
+    for prof in profiles:
+        if prof.get("id") == config.get("profiel"):
+            return prof
+    return profiles[0]
+
+
+def migrate(config: dict) -> dict:
+    """Zet instellingen van vóór 0.5.0 om: knopuitleg en antwoordwachttijd horen nu bij een gebruikersprofiel."""
+    tijden = config.get("tijden") if isinstance(config.get("tijden"), dict) else {}
+    if not isinstance(config.get("profielen"), list):
+        profile = copy.deepcopy(DEFAULT_CONFIG["profielen"][0])
+        if isinstance(config.get("knopuitleg"), bool):
+            profile["knopuitleg"] = config["knopuitleg"]
+        wait = tijden.get("antwoord_wachttijd_s")
+        if isinstance(wait, int) and not isinstance(wait, bool):
+            profile["antwoord_wachttijd_s"] = wait
+        config["profielen"] = [profile]
+        config["profiel"] = profile["id"]
+    config.pop("knopuitleg", None)
+    tijden.pop("antwoord_wachttijd_s", None)
+    return config
 
 
 def _check_english(en, name: str, errors: list[str]) -> None:
@@ -147,9 +224,11 @@ def validate(config: dict) -> list[str]:
         errors.append("Kies Nederlands of Engels als taal.")
     if not isinstance(config.get("stem_en", ""), str):
         errors.append("Kies een Engelse stem.")
-    for key in ("knopuitleg", "aandachtsgeluid"):
-        if not isinstance(config.get(key), bool):
-            errors.append(f"'{key}' moet aan of uit zijn.")
+    if not isinstance(config.get("aandachtsgeluid"), bool):
+        errors.append("'aandachtsgeluid' moet aan of uit zijn.")
+    if config.get("lampje") not in LAMPJE:
+        errors.append("Statuslampje: kies normaal, discreet of uit.")
+    _validate_profiles(config, errors)
     tijden = config.get("tijden")
     if not isinstance(tijden, dict):
         errors.append("Tijden ontbreken.")
@@ -188,6 +267,7 @@ def validate(config: dict) -> list[str]:
         else:
             for n, step in enumerate(steps, start=1):
                 _check_item(step, f"{name}, stap {n}", errors)
+                _check_short(step, f"{name}, stap {n}", errors)
         if act.get("afsluiting") is not None:
             _check_item(act["afsluiting"], f"{name}, afsluiting", errors, required=False)
         _check_english(act.get("en"), name, errors)
@@ -322,6 +402,7 @@ class ConfigStore:
             return copy.deepcopy(DEFAULT_CONFIG)
         with self.path.open(encoding="utf-8") as handle:
             config = json.load(handle)
+        migrate(config)
         # Nieuwe instellingen uit een latere softwareversie krijgen hun standaardwaarde.
         _merge_defaults(config, DEFAULT_CONFIG)
         return config
@@ -347,6 +428,18 @@ class ConfigStore:
         with self._lock:
             self._write(config)
             self._config = copy.deepcopy(config)
+
+    def update(self, change) -> dict:
+        """Past één onderdeel van de opgeslagen instellingen aan (bijvoorbeeld het volume tijdens een sessie)."""
+        with self._lock:
+            config = copy.deepcopy(self._config)
+            change(config)
+            errors = validate(config)
+            if errors:
+                raise ConfigError(errors)
+            self._write(config)
+            self._config = config
+            return copy.deepcopy(config)
 
     def activity(self, activity_id: str) -> dict | None:
         with self._lock:

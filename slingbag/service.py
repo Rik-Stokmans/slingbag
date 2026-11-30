@@ -21,7 +21,7 @@ from . import __version__
 from .assistent import HelpAssistant
 from .audio import AudioPlayer
 from .begeleider import Notifier
-from .config import ConfigStore
+from .config import ConfigStore, active_profile
 from .geheugen import MemoryStore
 from .hardware import create_panel
 from . import taal
@@ -81,6 +81,7 @@ class SlingbagService:
     def start(self) -> None:
         self.audio.set_output(self.config_store.get()["speaker"])
         self.audio.set_volume(self.config_store.get()["volume"])
+        self.panel.set_mode(self.config_store.get()["lampje"])
         self.prepare_speech()
         self.memory.purge_conversations(self.config_store.get()["hulpknop"]["bewaartermijn_dagen"])
         self.logbook.write(self.clock.now(), "", "opgestart", "rust", detail=f"versie {__version__}")
@@ -128,19 +129,45 @@ class SlingbagService:
         self.post(lambda: self.controller.press(button))
 
     def prepare_speech(self) -> None:
-        """Genereert vooraf alle spraak en ruimt verouderde spraakbestanden op."""
+        """Genereert vooraf alle spraak en ruimt verouderde spraakbestanden op.
+
+        Het actieve gebruikersprofiel gaat voor; daarna de andere profielen, zodat wisselen direct werkt.
+        """
         config = self.config_store.get()
         voice = taal.stem(config)
-        items = []
-        for activity in config["activiteiten"]:
-            items.extend(session_items(config, activity))
-        keep = set()
-        for item in items:
-            text = item if isinstance(item, str) else (item.get("tekst") or "")
-            if text.strip():
-                keep.add(self.speech.cache_path(text, voice))
+        active = active_profile(config)
+        profiles = [active, *(p for p in config["profielen"] if p is not active)]
+        jobs, keep = [], set()
+        for profile in profiles:
+            speed = profile.get("spreeksnelheid", 1.0)
+            for activity in config["activiteiten"]:
+                for item in session_items(config, activity, profile):
+                    text = item if isinstance(item, str) else (item.get("tekst") or "")
+                    if not text.strip():
+                        jobs.append((item, speed))  # alleen een opname
+                        continue
+                    path = self.speech.cache_path(text, voice, speed)
+                    if path not in keep:
+                        keep.add(path)
+                        jobs.append((item, speed))
         self.speech.cleanup(keep)
-        self.speech.prepare_async(items, voice)
+        self.speech.prepare_async(jobs, voice)
+
+    def set_volume_live(self, volume: int) -> int:
+        """Volume aanpassen tijdens een sessie: meteen hoorbaar, opgeslagen en vastgelegd in het logboek."""
+        volume = max(0, min(100, int(volume)))
+        old = self.config_store.get()["volume"]
+        self.config_store.update(lambda c: c.update(volume=volume))
+        self.audio.set_volume(volume)
+        if volume != old:
+            self.post(lambda: self.controller.note("volume", f"{old} naar {volume}"))
+        return volume
+
+    def set_profile_live(self, profile_id: str) -> None:
+        """Wisselt van gebruikersprofiel zonder de overige (nog niet opgeslagen) instellingen te raken."""
+        self.config_store.update(lambda c: c.update(profiel=profile_id))
+        self.post(lambda: self.controller.note("profiel", profile_id))
+        self.prepare_speech()
 
     def caretaker_reply(self, request_id: str, status: str, message: str | None) -> dict | None:
         """De begeleider reageert in de app; het bericht wordt op de slingbag voorgelezen."""
@@ -161,6 +188,7 @@ class SlingbagService:
     def config_saved(self) -> None:
         self.audio.set_output(self.config_store.get()["speaker"])
         self.audio.set_volume(self.config_store.get()["volume"])
+        self.panel.set_mode(self.config_store.get()["lampje"])
         self.prepare_speech()
         self.post(self.controller.clear_error)
 

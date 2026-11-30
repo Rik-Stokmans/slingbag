@@ -204,6 +204,14 @@ function renderActivities() {
     const steps = h("div", { class: "steps" });
     act.stappen.forEach((step, si) => {
       const editor = itemEditor(step, "Bijvoorbeeld: Pak je favoriete kopje.");
+      // Korte versie: dezelfde stap met minder woorden, voor gebruikers met "korte stappen" in hun profiel.
+      const short = h("input", { type: "text", maxlength: 200, value: step.kort || "",
+        placeholder: "Korte versie (optioneel), bijvoorbeeld: Kopje pakken.", "aria-label": "Korte versie van de stap" });
+      short.addEventListener("input", () => {
+        if (short.value.trim()) step.kort = short.value; else delete step.kort;
+        markDirty();
+      });
+      editor.insertBefore(short, $(".item-tools", editor));
       $(".item-tools", editor).append(
         h("button", { class: "small", title: "Omhoog", disabled: si === 0, onclick: () => { swap(act.stappen, si, si - 1); } }, "↑"),
         h("button", { class: "small", title: "Omlaag", disabled: si === act.stappen.length - 1, onclick: () => { swap(act.stappen, si, si + 1); } }, "↓"),
@@ -316,7 +324,95 @@ $("#nieuw-moment").addEventListener("click", () => {
 
 // --- instellingen ---------------------------------------------------------------------------
 
-const TIMES = { "t-antwoord": "antwoord_wachttijd_s", "t-uitstel": "uitstel_min", "t-pauze": "pauze_max_min", "t-sessie": "sessie_max_min" };
+const TIMES = { "t-uitstel": "uitstel_min", "t-pauze": "pauze_max_min", "t-sessie": "sessie_max_min" };
+
+// --- gebruikersprofielen: tempo, wachttijd en uitleg per gebruiker ---
+
+function renderProfiles() {
+  $("#profielen").replaceChildren(...config.profielen.map((p, pi) => {
+    const name = h("input", { type: "text", value: p.naam, maxlength: 40, "aria-label": "Naam profiel" });
+    name.addEventListener("input", () => { p.naam = name.value; markDirty(); });
+    const speedOut = h("output", {}, `${p.spreeksnelheid}×`);
+    const speed = h("input", { type: "range", min: 0.7, max: 1.3, step: 0.05, value: p.spreeksnelheid });
+    speed.addEventListener("input", () => {
+      p.spreeksnelheid = Math.round(parseFloat(speed.value) * 100) / 100;
+      speedOut.textContent = `${p.spreeksnelheid}×`;
+      markDirty();
+    });
+    const wait = h("input", { type: "number", min: 10, max: 600, value: p.antwoord_wachttijd_s });
+    wait.addEventListener("input", () => { p.antwoord_wachttijd_s = parseInt(wait.value, 10) || 0; markDirty(); });
+    const toggle = (key, label) => {
+      const box = h("input", { type: "checkbox", checked: p[key] });
+      box.addEventListener("change", () => { p[key] = box.checked; markDirty(); });
+      return h("label", { class: "switch" }, box, label);
+    };
+    const sample = config.activiteiten[0]?.stappen[0];
+    return h("div", { class: "card" },
+      h("div", { class: "activity-head" }, name),
+      h("label", {}, "Spreeksnelheid van de stappen ", speedOut, speed),
+      h("button", { class: "small", onclick: () => preview(
+        { tekst: (p.korte_stappen && sample?.kort) || sample?.tekst || "Pak je favoriete kopje." },
+        { snelheid: p.spreeksnelheid }) }, "Laat horen op de slingbag"),
+      h("label", {}, "Wachten op antwoord (seconden)", wait),
+      toggle("knopuitleg", "Knoppen uitleggen bij uitnodiging en eerste stap"),
+      toggle("korte_stappen", "Korte versie van de stappen gebruiken (als die is ingevuld)"),
+      h("button", {
+        class: "small danger", disabled: config.profielen.length === 1,
+        onclick: () => {
+          if (!confirm(`Gebruiker "${p.naam}" verwijderen?`)) return;
+          config.profielen.splice(pi, 1);
+          if (config.profiel === p.id) config.profiel = config.profielen[0].id;
+          renderProfiles();
+          markDirty();
+        },
+      }, "Verwijder gebruiker"));
+  }));
+}
+
+$("#nieuw-profiel").addEventListener("click", () => {
+  const n = Math.max(1, ...config.profielen.map((p) => parseInt(p.id.replace(/^p/, ""), 10) || 1)) + 1;
+  config.profielen.push({ id: `p${n}`, naam: `Gebruiker ${n}`, spreeksnelheid: 1, antwoord_wachttijd_s: 60, knopuitleg: true, korte_stappen: false });
+  renderProfiles();
+  markDirty();
+});
+
+// --- tijdens de sessie: gebruiker kiezen, volume en hulp van de begeleider ---
+
+function renderLive() {
+  const sel = $("#live-profiel");
+  // Alleen opgeslagen profielen: de slingbag kent nieuwe profielen pas na Opslaan.
+  sel.replaceChildren(...savedConfig.profielen.map((p) => h("option", { value: p.id, selected: p.id === savedConfig.profiel }, p.naam)));
+  $("#live-volume").textContent = `${savedConfig.volume}%`;
+}
+
+$("#live-profiel").addEventListener("change", async (e) => {
+  try {
+    await api("/api/acties/profiel", { method: "POST", json: { profiel: e.target.value } });
+    savedConfig.profiel = config.profiel = e.target.value;
+    markDirty();
+    toast("Gebruiker gewisseld. Spraak wordt voorbereid.");
+  } catch (err) { toast(err.message, true); renderLive(); }
+});
+
+async function stepVolume(delta) {
+  try {
+    const res = await api("/api/acties/volume", { method: "POST", json: { stap: delta } });
+    savedConfig.volume = config.volume = res.volume;
+    $("#live-volume").textContent = `${res.volume}%`;
+    $("#volume").value = res.volume;
+    $("#volume-waarde").textContent = `${res.volume}%`;
+    markDirty();
+  } catch (err) { toast(err.message, true); }
+}
+$("#volume-min").addEventListener("click", () => stepVolume(-10));
+$("#volume-plus").addEventListener("click", () => stepVolume(10));
+
+$$("[data-hulp]").forEach((b) => b.addEventListener("click", async () => {
+  try {
+    const res = await api("/api/acties/begeleiderhulp", { method: "POST", json: { soort: b.dataset.hulp } });
+    toast(res.melding);
+  } catch (err) { toast(err.message, true); }
+}));
 
 function renderSettings(voices) {
   $("#volume").value = config.volume;
@@ -325,7 +421,8 @@ function renderSettings(voices) {
   $("#stem").replaceChildren(...voices.filter((v) => !v.startsWith("en_") || v === config.stem).map((v) => h("option", { value: v, selected: v === config.stem },
     v.replace(/^nl_NL-/, "").replace(/-medium$/, ""))));
   $("#aandachtsgeluid").checked = config.aandachtsgeluid;
-  $("#knopuitleg").checked = config.knopuitleg;
+  $("#lampje").value = config.lampje || "normaal";
+  renderProfiles();
   for (const [id, key] of Object.entries(TIMES)) $(`#${id}`).value = config.tijden[key];
   $("#teksten").replaceChildren(...Object.entries(defaultTexts).map(([key, text]) => {
     const area = h("textarea", { rows: 2, placeholder: text });
@@ -431,7 +528,7 @@ $("#volume").addEventListener("input", (e) => { config.volume = +e.target.value;
 $("#stem").addEventListener("change", (e) => { config.stem = e.target.value; markDirty(); });
 $("#taal").addEventListener("change", (e) => { config.taal = e.target.value; markDirty(); });
 $("#aandachtsgeluid").addEventListener("change", (e) => { config.aandachtsgeluid = e.target.checked; markDirty(); });
-$("#knopuitleg").addEventListener("change", (e) => { config.knopuitleg = e.target.checked; markDirty(); });
+$("#lampje").addEventListener("change", (e) => { config.lampje = e.target.value; markDirty(); });
 for (const [id, key] of Object.entries(TIMES)) {
   $(`#${id}`).addEventListener("input", (e) => { config.tijden[key] = parseInt(e.target.value, 10) || 0; markDirty(); });
 }
@@ -705,6 +802,7 @@ $("#opslaan").addEventListener("click", async () => {
   try {
     await api("/api/config", { method: "PUT", json: config });
     savedConfig = structuredClone(config);
+    renderLive();
     markDirty();
     toast("Opgeslagen. Spraak wordt voorbereid.");
     refreshStatus();
@@ -727,6 +825,7 @@ async function init(fetchConfig = true) {
   renderAll();
   renderSettings(voices);
   renderSpeaker();
+  renderLive();
   await renderHelpSettings();
   markDirty();
 }

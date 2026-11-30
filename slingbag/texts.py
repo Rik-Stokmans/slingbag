@@ -13,6 +13,14 @@ DEFAULT_TEXTS = {
                    "Ben je klaar, druk dan op groen.",
     "knoppen_stap": "Groen is de volgende stap. Geel is herhalen. "
                     "Blauw is pauze. Rood is stoppen.",
+    # Knopuitleg op verzoek (twee keer geel): per toestand alleen de knoppen die dan iets doen.
+    "knoppen_rust": "Groen is een activiteit beginnen.",
+    "knoppen_rust_hulp": "Blauw is praten met de hulpknop.",
+    "knoppen_keuze": "Groen is zelf doen. Blauw is hulp bij de stappen. "
+                     "Geel is herhalen. Rood is stoppen.",
+    "knoppen_zelfstandig": "Groen is klaar. Blauw is hulp. Geel is herhalen. Rood is stoppen.",
+    "knoppen_pauze": "Blauw of groen is verder gaan. Rood is stoppen.",
+    "knoppen_afronden": "Groen is klaar. Blauw is nog niet klaar. Geel is herhalen. Rood is stoppen.",
     "pauze": "We pauzeren even. Druk op blauw als je verder wilt.",
     "hervat": "We gaan verder.",
     "laatste_stap": "Dat was de laatste stap.",
@@ -34,6 +42,13 @@ DEFAULT_TEXTS_EN = {
                    "When you are done, press green.",
     "knoppen_stap": "Green is the next step. Yellow is repeat. "
                     "Blue is pause. Red is stop.",
+    "knoppen_rust": "Green is start an activity.",
+    "knoppen_rust_hulp": "Blue is talk to the help button.",
+    "knoppen_keuze": "Green is do it yourself. Blue is help with the steps. "
+                     "Yellow is repeat. Red is stop.",
+    "knoppen_zelfstandig": "Green is done. Blue is help. Yellow is repeat. Red is stop.",
+    "knoppen_pauze": "Blue or green is continue. Red is stop.",
+    "knoppen_afronden": "Green is done. Blue is not done yet. Yellow is repeat. Red is stop.",
     "pauze": "Let's take a short break. Press blue when you want to continue.",
     "hervat": "Let's continue.",
     "laatste_stap": "That was the last step.",

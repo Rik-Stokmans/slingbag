@@ -34,7 +34,7 @@ class FakeSpeech:
     def __init__(self):
         self.missing = set()
 
-    def resolve(self, item, voice, generate=True):
+    def resolve(self, item, voice, generate=True, speed=1.0):
         text = item if isinstance(item, str) else (item.get("tekst") or item.get("opname"))
         if text in self.missing:
             raise SpeechUnavailable(f"ontbreekt: {text}")

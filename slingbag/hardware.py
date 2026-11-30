@@ -25,26 +25,56 @@ LIGHT_PATTERNS = {
     "knipperen": (0.6, 0.6),   # uitnodiging wacht op een antwoord
     "pulseren": (1.5, 1.5),    # pauze
     "fout": (0.1, 0.1),        # instellingen of audio ontbreken
+    "gedimd": None,            # discrete stand: zwak en continu
 }
+DIMMED_VALUE = 0.08
 
 
-class SimulatedPanel:
+def lamp_pattern(pattern: str, mode: str) -> str:
+    """Past het lamppatroon aan op de stand van het statuslampje (instelling ``lampje``).
+
+    normaal: zoals per toestand bedoeld · discreet: alleen een zwak, vast lampje, zonder knipperen ·
+    uit: het lampje blijft altijd uit (de toestand is wel in de app te zien).
+    """
+    if mode == "uit" or pattern == "uit":
+        return "uit"
+    if mode == "discreet":
+        return "gedimd"
+    return pattern
+
+
+class _Panel:
+    """Gemeenschappelijk: onthoudt het gevraagde patroon, zodat een nieuwe stand meteen zichtbaar is."""
+
+    mode = "normaal"
+    requested = "uit"
+    light = "uit"
+
+    def set_mode(self, mode: str) -> None:
+        self.mode = mode
+        self.set_light(self.requested)
+
+    def set_light(self, pattern: str) -> None:
+        self.requested = pattern
+        self._show(lamp_pattern(pattern, self.mode))
+
+    def _show(self, pattern: str) -> None:
+        self.light = pattern
+
+
+class SimulatedPanel(_Panel):
     """Zonder GPIO (bijvoorbeeld op de Mac) komen knopdrukken uit het testpaneel in de app."""
 
     simulated = True
 
     def __init__(self, on_press: Callable[[str], None], on_shutdown: Callable[[], None]):
         self.on_press = on_press
-        self.light = "uit"
-
-    def set_light(self, pattern: str) -> None:
-        self.light = pattern
 
     def close(self) -> None:
         pass
 
 
-class GpioPanel:
+class GpioPanel(_Panel):
     simulated = False
 
     def __init__(self, on_press: Callable[[str], None], on_shutdown: Callable[[], None]):
@@ -52,7 +82,6 @@ class GpioPanel:
 
         self.on_press = on_press
         self.on_shutdown = on_shutdown
-        self.light = "uit"
         self.buttons = {}
         for name, pin in BUTTON_PINS.items():
             # bounce_time vangt contactdender af; de interactielogica heeft daarnaast een korte vergrendeling.
@@ -67,7 +96,7 @@ class GpioPanel:
             log.info("Groen en rood vastgehouden: afsluiten")
             self.on_shutdown()
 
-    def set_light(self, pattern: str) -> None:
+    def _show(self, pattern: str) -> None:
         if pattern == self.light:
             return
         self.light = pattern
@@ -75,6 +104,8 @@ class GpioPanel:
             self.led.off()
         elif pattern == "aan":
             self.led.value = 0.6
+        elif pattern == "gedimd":
+            self.led.value = DIMMED_VALUE
         elif pattern == "pulseren":
             on, off = LIGHT_PATTERNS[pattern]
             self.led.pulse(fade_in_time=on, fade_out_time=off)

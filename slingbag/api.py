@@ -84,6 +84,33 @@ def create_app(service) -> Flask:
         service.call(lambda: service.controller.stop("app"))
         return jsonify({"ok": True})
 
+    @app.post("/api/acties/volume")
+    def live_volume():
+        """Volume bijstellen, ook midden in een sessie; ``volume`` (0-100) of ``stap`` (bijv. +10 of -10)."""
+        data = request.get_json(silent=True) or {}
+        current = service.config_store.get()["volume"]
+        try:
+            volume = int(data["volume"]) if "volume" in data else current + int(data.get("stap", 0))
+        except (TypeError, ValueError):
+            return error("Geef een volume of stap als getal.")
+        return jsonify({"ok": True, "volume": service.set_volume_live(volume)})
+
+    @app.post("/api/acties/profiel")
+    def live_profile():
+        profile_id = str((request.get_json(silent=True) or {}).get("profiel", ""))
+        try:
+            service.set_profile_live(profile_id)
+        except ConfigError:
+            return error("Dit gebruikersprofiel bestaat niet.", 404)
+        return jsonify({"ok": True, "profiel": profile_id})
+
+    @app.post("/api/acties/begeleiderhulp")
+    def caretaker_help():
+        """Markeert dat een begeleider heeft geholpen; komt bij de huidige sessie en stap in het logboek."""
+        kind = str((request.get_json(silent=True) or {}).get("soort", ""))
+        ok, message = service.call(lambda: service.controller.caretaker_helped(kind))
+        return jsonify({"ok": True, "melding": message}) if ok else error(message)
+
     @app.post("/api/acties/voorbeeld")
     def preview():
         """Laat een tekst of opname horen op de slingbag zelf, zodat de begeleider het volume kan beoordelen."""
@@ -94,7 +121,11 @@ def create_app(service) -> Flask:
         if "volume" in data:
             service.audio.set_volume(int(data["volume"]))
         try:
-            path = service.speech.resolve(item, voice)
+            speed = float(data.get("snelheid", 1.0))
+        except (TypeError, ValueError):
+            speed = 1.0
+        try:
+            path = service.speech.resolve(item, voice, speed=speed)
         except SpeechUnavailable as exc:
             return error(str(exc), 422)
         if service.controller.state != "rust":

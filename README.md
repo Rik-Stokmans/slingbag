@@ -120,6 +120,21 @@ Beide manieren voeren `deploy/install-pi.sh` uit. Dat installeert de pakketten (
 - De app zet de klok van de Pi gelijk met de telefoon als die meer dan een minuut afwijkt (de Pi 3B heeft geen klokbatterij).
 - Uitzetten: knop in de app, of groen + rood samen 5 seconden vasthouden. Wacht 20 seconden voordat je de stroom loskoppelt.
 
+## Afstemmen per gebruiker en tijdens een sessie (0.5.0)
+
+Na de eerste gebruikerstest (koffiezetten, vier deelnemers) zijn deze functies toegevoegd:
+
+| Functie | Waar | Werking |
+|---|---|---|
+| Gebruikersprofielen | *Instellingen → Gebruikers*, kiezen op *Nu* | Per gebruiker: spreeksnelheid van de stappen (0,7–1,3×), wachten op antwoord, knopuitleg aan/uit en korte stappen. Spraak voor alle profielen wordt vooraf gemaakt; het actieve profiel eerst. Het logboek bewaart alleen de code (`standaard`, `p2` …), geen naam. |
+| Korte stappen | *Activiteiten*, veld onder elke stap | Dezelfde stap met minder woorden, bijvoorbeeld *Kopje pakken.* Alleen gebruikt als het profiel *korte stappen* aan heeft en de korte versie is ingevuld. |
+| Knopuitleg op verzoek | knoppen | Twee keer achter elkaar geel herhaalt de aanwijzing met de uitleg van alleen de knoppen die op dat moment iets doen. In rust legt geel meteen de knoppen uit. Bij de uitnodiging blijft geel *later*. |
+| Volume tijdens een sessie | *Nu → Tijdens de sessie* | Zachter/harder in stappen van 10, direct hoorbaar en bewaard. |
+| Hulp van een begeleider | *Nu → Ik heb geholpen* | *Iets gezegd*, *Voorgedaan* of *Overgenomen* komt als `hulp_begeleider` in het logboek, bij de huidige sessie en stap. |
+| Statuslampje | *Instellingen → Geluid en stem* | *Normaal*, *Discreet* (zwak, knippert niet) of *Uit*. Geldt ook tijdens het hulpgesprek. |
+
+Bij elke uitnodiging legt het logboek ook het profiel, het tempo, het volume en de uitgang (3,5mm of bluetooth) vast. Dat helpt bij het uitzoeken van geluidsproblemen zoals de echo uit de test. Bestaande instellingen worden bij het bijwerken automatisch omgezet: *knopuitleg* en *wachten op antwoord* komen in het profiel *Standaard*.
+
 ## Bluetoothspeaker
 
 1. Zet de speaker in koppelmodus (bij een JBL: bluetoothknop ingedrukt houden tot het lampje knippert).
