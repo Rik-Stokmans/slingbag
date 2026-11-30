@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import re
 import tempfile
+import threading
 from pathlib import Path
 
 from flask import Flask, Response, jsonify, request, send_file, send_from_directory
 
 from .bluetooth import MAC
+from .cloud.client import CloudError
+from .cloud.protocol import ProtocolError
 from .config import MODELKEUZES, ONLINE_STEMMEN, ConfigError
 from .geheugen import SOORTEN
 from .openrouter import AIUnavailable
@@ -27,6 +30,19 @@ _CONVERSATION_ID = re.compile(r"^\d{8}-\d{6}$")
 MAX_UPLOAD = 15 * 1024 * 1024
 
 
+def _check_setup(message: dict) -> None:
+    from .cloud.protocol import normalize_code
+
+    wifi, code = message.get("wifi"), message.get("claim_code")
+    if wifi is not None and (not isinstance(wifi, dict) or not isinstance(wifi.get("ssid"), str)
+                             or not wifi["ssid"].strip()):
+        raise ProtocolError("Vul de naam van het wifinetwerk in.")
+    if code is not None:
+        normalize_code(code)
+    if wifi is None and code is None:
+        raise ProtocolError("Vul een wifinetwerk of een koppelcode in.")
+
+
 def create_app(service) -> Flask:
     app = Flask(__name__, static_folder=None)
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD
@@ -39,6 +55,11 @@ def create_app(service) -> Flask:
     @app.get("/")
     def index():
         return send_from_directory(WEB_DIR, "index.html")
+
+    @app.get("/koppelen")
+    def pairing_page():
+        """Koppelpagina voor de eerste installatie via de hotspot (bijvoorbeeld met een iPhone)."""
+        return send_from_directory(WEB_DIR, "koppelen.html")
 
     @app.get("/<path:name>")
     def static_file(name: str):
@@ -355,6 +376,68 @@ def create_app(service) -> Flask:
     def clear_logbook():
         service.logbook.clear()
         return jsonify({"ok": True})
+
+    # --- cloud ------------------------------------------------------------------------
+
+    @app.get("/api/cloud")
+    def cloud_overview():
+        return jsonify(service.cloud.overview())
+
+    @app.post("/api/cloud/koppelen")
+    def cloud_pair():
+        data = body()
+        address = str(data.get("api_adres") or "").strip() or None
+        try:
+            service.cloud.pair(str(data.get("code", "")), address)
+        except ProtocolError as exc:
+            return error(str(exc), 422)
+        except CloudError as exc:
+            return error(str(exc), 502)
+        return jsonify(service.cloud.overview())
+
+    @app.post("/api/cloud/ontkoppelen")
+    def cloud_unpair():
+        service.cloud.unpair()
+        return jsonify(service.cloud.overview())
+
+    @app.post("/api/cloud/sync")
+    def cloud_sync():
+        if not service.cloud.paired():
+            return error("De slingbag is niet gekoppeld.", 409)
+        service.cloud.sync_now()
+        return jsonify({"ok": True})
+
+    @app.post("/api/cloud/koppelmodus")
+    def cloud_pairing_mode():
+        service.cloud.start_pairing_mode()
+        return jsonify(service.cloud.overview())
+
+    @app.get("/api/cloud/setup")
+    def cloud_setup_state():
+        return jsonify({**service.cloud.setup_state(), "koppelmodus": service.cloud.pairing_mode(),
+                        "gekoppeld": service.cloud.paired(), "naam": service.cloud.identity.ble_name})
+
+    @app.post("/api/cloud/setup")
+    def cloud_setup():
+        """Hetzelfde setupbericht als via bluetooth, maar dan vanaf de koppelpagina (hotspot)."""
+        message = {"t": "setup", "wifi": None, "claim_code": None, **body()}
+        if not service.cloud.pairing_mode():
+            return error("Koppelen kan alleen in de koppelmodus. Houd op de slingbag geel en blauw "
+                         "samen 5 seconden vast.", 403)
+
+        def run():
+            try:
+                service.cloud.handle_setup(message, relay=False)
+            except ProtocolError as exc:
+                service.cloud.setup_stage("koppelen_fout", str(exc))
+
+        # Eerst de vorm controleren (zonder iets te doen), daarna op de achtergrond verbinden en koppelen.
+        try:
+            _check_setup(message)
+        except ProtocolError as exc:
+            return error(str(exc), 422)
+        threading.Thread(target=run, name="cloud-setup", daemon=True).start()
+        return jsonify({"ok": True}), 202
 
     # --- systeem ----------------------------------------------------------------------
 

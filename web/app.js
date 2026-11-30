@@ -90,6 +90,7 @@ function showTab(name) {
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === `tab-${name}`));
   if (name === "logboek") loadLog();
   if (name === "hulp") loadHelp();
+  if (name === "instellingen") loadCloud();
   window.scrollTo(0, 0);
 }
 $$(".tabs button").forEach((btn) => btn.addEventListener("click", () => showTab(btn.dataset.tab)));
@@ -866,6 +867,77 @@ $("#push-test").addEventListener("click", async () => {
   catch (e) { toast(e.message, true); }
 });
 
+// --- cloud ------------------------------------------------------------------------------
+
+async function loadCloud() {
+  let c;
+  try { c = await api("/api/cloud"); } catch { return; }
+  const status = c.ingetrokken ? "De cloud heeft deze slingbag ontkoppeld. Koppel opnieuw met een nieuwe code."
+    : c.gekoppeld ? `Gekoppeld${c.laatste_sync ? `, laatst gesynchroniseerd ${time(c.laatste_sync)}` : ", nog niet gesynchroniseerd"}.`
+    : "Niet gekoppeld. De slingbag werkt zelfstandig.";
+  $("#cloud-status").textContent = status;
+  const rows = [];
+  if (c.gekoppeld) {
+    rows.push(`Apparaat ${c.apparaat_id.slice(0, 8)} · instellingen versie ${c.instellingen_versie}`);
+    rows.push(`Logboek: ${c.wachtend} gebeurtenis(sen) wachten, bevestigd t/m ${c.bevestigd_seq}`);
+  }
+  if (c.laatste_fout) rows.push(`Laatste fout (${time(c.laatste_fout.tijd)}): ${c.laatste_fout.melding}`);
+  rows.push(`Live-verbinding: ${c.websocket.verbonden ? "verbonden" : c.websocket.melding}`);
+  rows.push(`Bluetooth (${c.bluetooth_naam}): ${c.bluetooth.melding}`);
+  if (c.koppelmodus) rows.push(c.koppelmodus_tot ? `Koppelmodus tot ${time(c.koppelmodus_tot)}` : "Koppelmodus (niet gekoppeld)");
+  rows.push(`Cloud-API: ${c.api_adres || "nog niet ingesteld"} · sleutel ${c.vingerafdruk}`);
+  $("#cloud-gegevens").replaceChildren(...rows.map((r) => h("p", { class: "muted" }, r)));
+  $("#cloud-koppelen").classList.toggle("hidden", c.gekoppeld && !c.ingetrokken);
+  $("#cloud-sync").disabled = !c.gekoppeld;
+  $("#cloud-ontkoppel").disabled = !c.gekoppeld;
+}
+
+function renderCloudKeys() {
+  const keys = config.cloud?.extra_sleutels || [];
+  $("#cloud-sleutels").replaceChildren(...keys.map((k, i) => h("div", { class: "row" },
+    h("span", { class: "small" }, `${k.key_id} · ${k.public_key.slice(0, 10)}…`),
+    h("button", { class: "small danger", onclick: () => { keys.splice(i, 1); renderCloudKeys(); markDirty(); } }, "✕"))));
+}
+
+$("#cloud-sleutel-toevoegen").addEventListener("click", () => {
+  const key_id = $("#cloud-sleutel-id").value.trim();
+  const public_key = $("#cloud-sleutel").value.trim();
+  if (!key_id || public_key.length !== 43) return toast("Vul een key_id en een publieke sleutel van 43 tekens in.", true);
+  config.cloud.extra_sleutels.push({ key_id, public_key });
+  $("#cloud-sleutel-id").value = $("#cloud-sleutel").value = "";
+  renderCloudKeys();
+  markDirty();
+});
+
+$("#cloud-koppel").addEventListener("click", async (e) => {
+  if (JSON.stringify(config.cloud) !== JSON.stringify(savedConfig.cloud)) return toast("Sla eerst de cloudinstellingen op.", true);
+  e.target.disabled = true;
+  try {
+    await api("/api/cloud/koppelen", { method: "POST", json: { code: $("#cloud-code").value } });
+    $("#cloud-code").value = "";
+    toast("Gekoppeld met de cloud");
+  } catch (err) { toast(err.message, true); }
+  e.target.disabled = false;
+  loadCloud();
+});
+$("#cloud-sync").addEventListener("click", async () => {
+  try { await api("/api/cloud/sync", { method: "POST" }); toast("Synchroniseren gestart"); }
+  catch (e) { toast(e.message, true); }
+  setTimeout(loadCloud, 2000);
+});
+$("#cloud-koppelmodus").addEventListener("click", async () => {
+  try { await api("/api/cloud/koppelmodus", { method: "POST" }); toast("Koppelmodus staat 10 minuten aan"); }
+  catch (e) { toast(e.message, true); }
+  loadCloud();
+});
+$("#cloud-ontkoppel").addEventListener("click", async () => {
+  if (!confirm("Ontkoppelen? Logboekregels die nog niet verstuurd zijn, vervallen. Trek de slingbag ook in de web-app in.")) return;
+  try { await api("/api/cloud/ontkoppelen", { method: "POST" }); toast("Ontkoppeld"); }
+  catch (e) { toast(e.message, true); }
+  loadCloud();
+});
+setInterval(() => { if ($("#tab-instellingen").classList.contains("active")) loadCloud(); }, 10000);
+
 function changed() { renderAll(); markDirty(); }
 
 function renderAll() {
@@ -904,7 +976,9 @@ async function init(fetchConfig = true) {
   renderSettings(voices);
   renderSpeaker();
   renderLive();
+  renderCloudKeys();
   await renderHelpSettings();
+  loadCloud();
   markDirty();
 }
 

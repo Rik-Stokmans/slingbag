@@ -84,6 +84,39 @@ if command -v wireplumber >/dev/null || command -v pulseaudio >/dev/null; then
 fi
 bluetoothctl power on >/dev/null 2>&1 || true
 
+step "Cloudkoppeling (optioneel): snelle handtekeningen, live-verbinding en Bluetooth-doorgeven"
+# Zonder deze pakketten werkt de slingbag ook: Ed25519 valt terug op een eigen implementatie in Python
+# (trager), zonder websockets komen instellingen elke 15 minuten binnen en zonder bless staat
+# doorgeven via de telefoon (Bluetooth) uit. Zie README.md, versie 0.6.0.
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-cryptography \
+  || echo "LET OP: python3-cryptography niet gevonden; handtekeningen gaan via de (tragere) Python-versie."
+# De synchrone client van websockets bestaat vanaf versie 11 (Raspberry Pi OS op basis van Debian 13).
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-websockets \
+  || echo "LET OP: python3-websockets niet gevonden; geen live-verbinding met de cloud."
+if ! python3 -c "import websockets.sync.client" 2>/dev/null; then
+  pip3 install --user --break-system-packages --quiet "websockets>=11" \
+    || echo "LET OP: websockets 11 of nieuwer niet geïnstalleerd; geen live-verbinding met de cloud."
+fi
+# bless (GATT-server via BlueZ en D-Bus) staat niet in apt.
+if ! python3 -c "import bless" 2>/dev/null; then
+  pip3 install --user --break-system-packages --quiet "bless>=0.2.6" \
+    || echo "LET OP: bless niet geïnstalleerd; doorgeven via de telefoon (Bluetooth) staat uit."
+fi
+# Wifi instellen vanuit de koppelmodus (Bluetooth of de pagina /koppelen) via NetworkManager, zonder sudo:
+# alleen de dienstgebruiker mag netwerkverbindingen beheren.
+if [ -d /etc/polkit-1/rules.d ]; then
+  sudo tee /etc/polkit-1/rules.d/50-slingbag-wifi.rules >/dev/null <<POLKIT
+polkit.addRule(function(action, subject) {
+  if (subject.user == "$SERVICE_USER" &&
+      (action.id == "org.freedesktop.NetworkManager.settings.modify.system" ||
+       action.id == "org.freedesktop.NetworkManager.network-control" ||
+       action.id == "org.freedesktop.NetworkManager.wifi.scan")) {
+    return polkit.Result.YES;
+  }
+});
+POLKIT
+fi
+
 step "Wifi: eigen netwerk '$HOTSPOT_SSID' als terugvaloptie"
 sudo raspi-config nonint do_wifi_country NL || true
 sudo rfkill unblock wifi || true

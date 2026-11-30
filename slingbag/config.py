@@ -96,6 +96,19 @@ DEFAULT_CONFIG = {
             "pushmelding": {"actief": False, "server": "https://ntfy.sh", "onderwerp": ""},
         },
     },
+    # Koppeling met het cloudplatform (zie cloud/sync.py en docs/protocol.md). Blijft altijd lokaal:
+    # een instellingenpakket uit de cloud verandert dit nooit.
+    "cloud": {
+        "actief": True,
+        # Adres van de cloud-API; leeg = het adres uit slingbag/cloud_keys.json.
+        "api_adres": "",
+        # Alleen voor ontwikkelen: extra vertrouwde publieke cloudsleutels [{"key_id", "public_key"}].
+        "extra_sleutels": [],
+        # Hulpknop via de AI-gateway van de cloud in plaats van rechtstreeks via OpenRouter.
+        "hulpknop_via_cloud": False,
+        # Bluetooth-doorgeven via de telefoon (GATT-server); werkt alleen met het pakket bless.
+        "bluetooth": True,
+    },
 }
 
 ONLINE_STEMMEN = ["Achird", "Sulafat", "Kore", "Aoede", "Leda", "Charon", "Orus", "Puck"]
@@ -111,6 +124,9 @@ _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 _TOPIC = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _MAC = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
+_KEY_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_B64URL_KEY = re.compile(r"^[A-Za-z0-9_-]{43}$")
+_URL = re.compile(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?(/[A-Za-z0-9._~/-]*)?$")
 _MODEL = re.compile(r"^[a-z0-9~][a-z0-9._~:/-]{2,99}$")
 LAMPJE = ("normaal", "discreet", "uit")
 SPREEKPAUZE = (0.6, 5)
@@ -332,7 +348,29 @@ def validate(config: dict) -> list[str]:
             errors.append(f"{where}: 'actief' moet aan of uit zijn.")
     _validate_speaker(config.get("speaker"), errors)
     _validate_help(config.get("hulpknop"), errors)
+    _validate_cloud(config.get("cloud", DEFAULT_CONFIG["cloud"]), errors)
     return errors
+
+
+def _validate_cloud(cloud, errors: list[str]) -> None:
+    if not isinstance(cloud, dict):
+        errors.append("Instellingen van de cloudkoppeling ontbreken.")
+        return
+    for key in ("actief", "hulpknop_via_cloud", "bluetooth"):
+        if not isinstance(cloud.get(key), bool):
+            errors.append(f"Cloud: '{key}' moet aan of uit zijn.")
+    address = cloud.get("api_adres")
+    if not isinstance(address, str) or (address and (len(address) > 200 or not _URL.match(address))):
+        errors.append("Cloud: het API-adres moet leeg zijn of beginnen met https:// (of http:// om te ontwikkelen).")
+    keys = cloud.get("extra_sleutels")
+    if not isinstance(keys, list) or len(keys) > 10:
+        errors.append("Cloud: extra sleutels moeten een lijst van hooguit 10 zijn.")
+        return
+    for index, key in enumerate(keys, start=1):
+        if (not isinstance(key, dict) or not isinstance(key.get("key_id"), str) or not _KEY_ID.match(key["key_id"])
+                or not isinstance(key.get("public_key"), str) or not _B64URL_KEY.match(key["public_key"])):
+            errors.append(f"Cloud: extra sleutel {index} heeft geen geldige key_id en publieke sleutel "
+                          "(32 bytes, base64url).")
 
 
 def _validate_speaker(speaker, errors: list[str]) -> None:

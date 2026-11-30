@@ -45,7 +45,10 @@ Hetzelfde commando werkt de software later bij naar de nieuwste release.
 | `slingbag/kosten.py` | Kosten en snelheid per AI-aanroep, met dagtotalen voor de app | hulpknop |
 | `slingbag/geheugen.py` | Herinneringen, hulpvragen, gespreksamenvattingen en optionele gesprekken, alleen op de Pi | hulpknop |
 | `slingbag/begeleider.py` | Bereikbaarheid van de begeleider en optionele pushmelding | hulpknop |
-| `web/` | Begeleidersapp (web-app voor de telefoon) | FR-07 |
+| `slingbag/cloud/` | Koppeling met het cloudplatform: apparaatsleutel, koppelen, instellingenpakketten, outbox, live-opdrachten (WebSocket), Bluetooth via de telefoon en de AI-gateway (zie [Cloudkoppeling](#cloudkoppeling-060)) | platform |
+| `slingbag/cloud_keys.json` | Publieke cloudsleutels en API-adressen die deze softwareversie vertrouwt | platform |
+| `docs/` | Syncprotocol tussen slingbag en cloud, met testvectoren voor Go en Python | platform |
+| `web/` | Begeleidersapp (web-app voor de telefoon), plus `koppelen.html` voor de eerste installatie via de hotspot | FR-07 |
 | `vendor/` | Piper-engine (Linux arm64) en drie Nederlandse stemmen; niet in de repository, `deploy/download-vendor.sh` haalt ze op en controleert ze met `SHA256SUMS` | FR-01, FR-08 |
 | `install.sh` | Installatie vanaf de nieuwste release | — |
 | `deploy/` | Installatie op de Pi, deployscript voor ontwikkelen, downloadscript voor de stemmen | — |
@@ -153,6 +156,29 @@ De hulpknop reageert sneller en kost minder, zonder in te leveren op kwaliteit o
 | Gespreksoverzichten | *Hulpknop → Gespreksoverzichten* | Dezelfde aanroep die het geheugen bijwerkt, levert ook een korte samenvatting: onderwerp, afloop, spoed, aantal beurten, hoe vaak iets niet werd verstaan en één zin zonder namen. Bekende namen en telefoonnummers worden er nog eens uit gehaald. De gesprekstekst zit er nooit in. Na een kort gesprek maakt de slingbag zelf een eenvoudige samenvatting. De overzichten staan in `~/slingbag-data/hulp/samenvattingen.json` en zijn voorbereid om later naar het zorgplatform te sturen. |
 | Evaluatie | `evals/` | 30 scenario's (taakhulp, tijd, val en spoed, contact met de begeleider, medicijnen, verwarring, herhaalde vragen, activiteiten, Engels) om twee modellen te vergelijken. Toont eerst de geschatte kosten en verstuurt alleen iets met `--ja-ik-betaal`. In de nep-modus kost het niets. Een betaalde vergelijking is nog niet uitgevoerd. |
 
+## Cloudkoppeling (0.6.0)
+
+Vanaf 0.6.0 kan de slingbag gekoppeld worden aan het cloudplatform van een zorgorganisatie (map `cloud/` op de branch van het platform). Medewerkers stellen dan activiteiten, planning en profielen in de web-app van de organisatie in en de slingbag haalt ze zelf op. Zonder koppeling werkt alles precies zoals in 0.5; ook gekoppeld blijft de slingbag zelfstandig werken als het internet wegvalt. Hoe slingbag en cloud precies praten, staat in [`docs/protocol.md`](docs/protocol.md); de Python-kant is getest tegen [`docs/protocol-testvectors.json`](docs/protocol-testvectors.json), dezelfde vectoren die de Go-API maakt.
+
+| Onderdeel | Bestand | Werking |
+|---|---|---|
+| Apparaatsleutel | `cloud/identity.py`, `cloud/ed25519.py` | Bij de eerste start maakt de slingbag een Ed25519-sleutelpaar. De privésleutel staat in `~/slingbag-data/geheim/apparaat.key` (alleen leesbaar voor de dienst). Ondertekenen gaat via `python3-cryptography`, anders PyNaCl, anders een eigen implementatie in Python (trager, maar zonder extra pakketten). |
+| Vertrouwde cloudsleutels | `slingbag/cloud_keys.json` | De slingbag accepteert alleen instellingen en opdrachten die zijn ondertekend met een sleutel uit deze lijst. Er staat nog geen productiesleutel in; voor ontwikkelen voeg je de sleutel van je eigen API toe in de app (*Cloud → Ontwikkelen*). Sleutels uit een koppelantwoord neemt de slingbag alleen over als ze al in de lijst staan. |
+| Koppelen | *Instellingen → Cloud*, `/koppelen`, Bluetooth | Een medewerker maakt in de web-app een koppelcode (`K7QM-4R9X`, 15 minuten geldig). Die vul je in op de kaart *Cloud*, op de koppelpagina van de hotspot of via Bluetooth. De slingbag bewijst met zijn sleutel wie hij is; daarna haalt hij steeds zelf een kortlevend apparaattoken op. |
+| Instellingen | `cloud/sync.py` | Het pakket uit de cloud wordt eerst gecontroleerd (handtekening, eigen apparaat, hogere versie), dan samengevoegd met `config.json` en pas opgeslagen als de normale controle slaagt. Stem, speaker, eigen zinnen, pushmelding en de modelkeuzes blijven lokaal. Daarna wordt de spraak voorbereid, net als na opslaan in de app. Met de WebSocket komt een nieuw pakket meteen binnen, anders binnen 15 minuten. |
+| Logboek naar de cloud | `cloud/store.py` | Elke logboekregel gaat ook in een outbox (SQLite) met een eigen volgnummer per apparaat. De slingbag verstuurt in batches en haalt pas iets uit de outbox als de cloud het heeft bevestigd. Twee keer versturen is veilig. Zonder internet wacht hij met oplopende tussenpozen (2 seconden tot 5 minuten). Regels van vóór het koppelen gaan niet mee. |
+| Gespreksoverzichten | `cloud/protocol.py` | Per hulpknopgesprek gaat alleen de korte samenvatting mee als gebeurtenis `gesprek_samenvatting` (onderwerp, afloop, spoed, beurten, niet verstaan, duur en één zin). Bekende namen worden "de gebruiker" en "de begeleider". Transcripties, opnames en herinneringen blijven op de slingbag. *Gesynchroniseerd* wordt pas waar als de cloud de samenvatting heeft bevestigd. |
+| Live-opdrachten | `cloud/live.py` | Over een WebSocket kan een medewerker het volume aanpassen, hulp van een begeleider vastleggen, van profiel wisselen, uitnodigen en stoppen. Elke opdracht is ondertekend en kort geldig, en wordt hooguit één keer uitgevoerd, ook als hij via WebSocket én Bluetooth aankomt. De slingbag stuurt bij elke verandering een status (zonder namen of gespreksinhoud). Werkt alleen met het pakket `websockets` (11 of nieuwer). |
+| Telefoon als Bluetooth-brug | `cloud/ble.py` | De slingbag adverteert als `Slingbag-XXXX`. De web-app op een Android-telefoon of computer (Chrome of Edge) kan instellingen, opdrachten en het logboek doorgeven als de wifi van de slingbag hapert. De telefoon is alleen een doorgeefluik: alles gaat door dezelfde controles als via internet. Werkt alleen op de Pi met het pakket `bless`; zonder dat pakket staat dit uit en meldt de app dat. |
+| Eerste installatie | Bluetooth of `http://10.42.0.1/koppelen` | In de koppelmodus stuurt de telefoon de thuiswifi en de koppelcode. Een iPhone heeft geen Web Bluetooth en gebruikt daarom het netwerk *Slingbag* (wachtwoord `slingbag-demo`) en de koppelpagina. Koppelmodus staat aan zolang de slingbag niet gekoppeld is, en anders 10 minuten na geel en blauw samen 5 seconden vasthouden (of de knop op de kaart *Cloud*). |
+| Hulpknop via de cloud | *Instellingen → Cloud* | Optioneel gaan de AI-aanroepen van de hulpknop via de AI-gateway van de cloud in plaats van rechtstreeks naar OpenRouter. Dan is op de slingbag geen eigen OpenRouter-sleutel nodig en kiest de organisatie model en stem. Herinneringen blijven op de slingbag. Standaard staat dit uit. |
+
+**Installeren.** `deploy/install-pi.sh` installeert de optionele pakketten `python3-cryptography`, `python3-websockets` (of via pip) en `bless` (via pip). Lukt een pakket niet, dan meldt het script dat en werkt de rest gewoon. Het script zet ook een polkit-regel neer, zodat de dienst via NetworkManager de wifi mag instellen.
+
+**Ontwikkelen met de lokale API.** Start de API uit `cloud/api` (`make run`, poort 8080), vraag de publieke sleutel op met `curl http://localhost:8080/v1/cloud-keys` en vul op de kaart *Cloud → Ontwikkelen* het adres `http://<ip-van-je-computer>:8080` en die sleutel in. Sla op, maak in de web-app een koppelcode en vul die in bij *Koppelen*.
+
+**Nog niet op echte hardware getest.** De Bluetooth-GATT-server (via `bless` en BlueZ), het instellen van de wifi via NetworkManager en het knopgebaar voor de koppelmodus zijn gebouwd volgens het protocol, maar nog niet op de Pi zelf geprobeerd. De framing en alle logica erachter zijn wel met tests gedekt.
+
 ## Bluetoothspeaker
 
 1. Zet de speaker in koppelmodus (bij een JBL: bluetoothknop ingedrukt houden tot het lampje knippert).
@@ -232,6 +258,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m slingbag --simulatie --poort 8080  # open http://localhost:8080
 .venv/bin/python -m evals.runner --nep                 # evaluatie van de hulpknop, zonder kosten
 ```
+
+De tests van de cloudkoppeling gebruiken een nepcloud (`tests/cloud_fake.py`) en maken geen verbinding met internet. Met `cryptography` en `websockets` in de venv (`.venv/bin/pip install cryptography websockets`) lopen ook de tests voor die snellere handtekeningen en een echte WebSocket-verbinding mee; zonder die pakketten worden ze overgeslagen.
 
 In de simulatie komen knopdrukken uit het testpaneel van de app en speelt de computer het geluid af (macOS: `afplay`). De hulpknop test je zonder microfoon met `--microfoon geen`: typ in de tab *Hulpknop* wat de gebruiker zegt. Geef de sleutel mee met `OPENROUTER_API_KEY=sk-or-... .venv/bin/python -m slingbag --simulatie --microfoon geen`. Met `SLINGBAG_DEBUG_STREAM=1` zie je het antwoord van het model binnenkomen; `journalctl -u slingbag -f` toont op de Pi per beurt hoe lang elk onderdeel duurt. Voor spraak in de simulatie haal je eerst de stemmen op met `./deploy/download-vendor.sh`.
 

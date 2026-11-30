@@ -21,6 +21,8 @@ from . import __version__
 from .assistent import HelpAssistant
 from .audio import AudioPlayer
 from .begeleider import Notifier
+from .cloud.gateway import AIRouter, CloudAIClient
+from .cloud.sync import CloudSync
 from .config import ConfigStore, active_profile
 from .geheugen import MemoryStore
 from .hardware import create_panel
@@ -42,7 +44,7 @@ TICK_S = 0.25
 class SlingbagService:
     def __init__(self, data_dir: Path, voices_dir: Path, piper_binary: Path | None = None,
                  simulate: bool = False, audio_device: str = "plughw:CARD=Headphones,DEV=0",
-                 clock=None, microphone: str = "auto"):
+                 clock=None, microphone: str = "auto", cloud_transport=None, cloud_options: dict | None = None):
         self.data_dir = Path(data_dir)
         self.clock = clock or SystemClock()
         self.events: queue.Queue = queue.Queue()
@@ -53,7 +55,8 @@ class SlingbagService:
         self.logbook = Logbook(self.data_dir / "logboek.csv")
         self.speech = SpeechLibrary(self.data_dir, PiperEngine(voices_dir, piper_binary))
         self.audio = AudioPlayer(device=audio_device)
-        self.panel = create_panel(on_press=self.press, on_shutdown=self.shutdown, simulate=simulate)
+        self.panel = create_panel(on_press=self.press, on_shutdown=self.shutdown, simulate=simulate,
+                                  on_pairing=self.pairing_gesture)
         self.planner = Planner()
         self.controller = InteractionController(
             self.config_store, self.speech, self.audio, self.panel, self.logbook,
@@ -66,7 +69,19 @@ class SlingbagService:
                              fallback=os.environ.get("OPENROUTER_API_KEY"))
         # Kosten en snelheid per AI-aanroep (alleen getallen, nooit tekst).
         self.costs = CostLog(self.data_dir / "hulp" / "kosten.jsonl", self.clock)
-        self.ai = OpenRouterClient(self.keys, help_settings, on_usage=self.costs.record)
+        # Cloudkoppeling (0.6): koppelen, instellingen, outbox, live-opdrachten en bluetooth via de telefoon.
+        # Zonder koppeling doet dit niets en werkt de slingbag zoals voorheen.
+        self.cloud = CloudSync(self, self.data_dir, lambda: self.config_store.get()["cloud"],
+                               transport=cloud_transport, **(cloud_options or {}))
+        self.logbook.listeners.append(self.cloud.on_log)
+        # De hulpknop gaat rechtstreeks naar OpenRouter, of (instelling) via de AI-gateway van de cloud.
+        self.openrouter = OpenRouterClient(self.keys, help_settings, on_usage=self.costs.record)
+        self.ai = AIRouter(
+            self.openrouter,
+            CloudAIClient(self.cloud.client, lambda: self.cloud.paired() and not self.cloud.revoked(),
+                          on_usage=self.costs.record),
+            lambda: self.config_store.get()["cloud"]["hulpknop_via_cloud"],
+        )
         self.memory = MemoryStore(self.data_dir, self.clock)
         self.voice = Voice(self.ai, self.speech, self.audio, help_settings,
                            lambda: taal.stem(self.config_store.get()), self.data_dir / "cache" / "hulp")
@@ -82,7 +97,7 @@ class SlingbagService:
 
     # --- levenscyclus ------------------------------------------------------------
 
-    def start(self) -> None:
+    def start(self, cloud: bool = True) -> None:
         self.audio.set_output(self.config_store.get()["speaker"])
         self.audio.set_volume(self.config_store.get()["volume"])
         self.panel.set_mode(self.config_store.get()["lampje"])
@@ -91,6 +106,31 @@ class SlingbagService:
         self.prepare_fillers()
         self.logbook.write(self.clock.now(), "", "opgestart", "rust", detail=f"versie {__version__}")
         self._thread.start()
+        if cloud:
+            self.start_cloud()
+
+    def start_cloud(self) -> None:
+        """Start de syncthread, de WebSocket (als ``websockets`` er is) en bluetooth (als ``bless`` er is)."""
+        from .cloud.ble import BleGatt, BlessGattServer, bless_available
+        from .cloud.live import LiveChannel
+
+        self.cloud.live = LiveChannel(self.cloud)
+        self.cloud.live.start()
+        gatt = BleGatt(self.cloud)
+        self.cloud.ble = gatt
+        ok, reason = bless_available()
+        if not self.config_store.get()["cloud"]["bluetooth"]:
+            gatt.message = "Bluetooth-doorgeven staat uit (instelling)."
+        elif not ok:
+            gatt.message = reason
+        else:
+            BlessGattServer(gatt, self.cloud.identity.ble_name).start()
+        self.cloud.start()
+
+    def pairing_gesture(self) -> None:
+        """Geel en blauw samen 5 seconden vastgehouden: koppelmodus (10 minuten) voor setup via de telefoon."""
+        self.cloud.start_pairing_mode()
+        self.post(lambda: self.controller.stop("koppelmodus"))
 
     def close(self) -> None:
         self._stopping.set()
@@ -98,6 +138,7 @@ class SlingbagService:
         self.audio.close()
         self.voice.close()
         self.panel.close()
+        self.cloud.close()
 
     def _run(self) -> None:
         while not self._stopping.is_set():
@@ -300,7 +341,9 @@ class SlingbagService:
                             "weer verbinding (binnen een halve minuut).")
         if self.config_store.get()["hulpknop"]["actief"]:
             if not self.ai.available():
-                warnings.append("Hulpknop: stel de OpenRouter-sleutel in (tab Hulpknop).")
+                warnings.append("Hulpknop: koppel de slingbag met de cloud (instelling hulpknop via de cloud)."
+                                if self.config_store.get()["cloud"]["hulpknop_via_cloud"]
+                                else "Hulpknop: stel de OpenRouter-sleutel in (tab Hulpknop).")
             if not self.panel.simulated and not self.microphone.available():
                 warnings.append("Hulpknop: geen microfoon gevonden. Sluit de USB-microfoon aan.")
         if shutil.which("vcgencmd"):
