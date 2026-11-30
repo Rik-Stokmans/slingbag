@@ -1,5 +1,6 @@
 import { NavLink, Outlet } from "react-router";
 import { roleLabels, useAuth } from "../auth/AuthContext";
+import { apiMode } from "../config";
 
 export const navigation = [
   { to: "/organisatie", label: "Organisatie" },
@@ -42,6 +43,11 @@ export function Shell() {
         </ul>
       </nav>
       <main id="inhoud" className="content">
+        {apiMode() === "mock" && (
+          <p className="demo-banner" role="note">
+            Demomodus: alle gegevens zijn verzonnen en blijven in deze browser. Er is geen verbinding met de echte API.
+          </p>
+        )}
         <Outlet />
       </main>
     </div>

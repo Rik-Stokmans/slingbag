@@ -63,6 +63,15 @@ export class SlingbagConnection {
     return info;
   }
 
+  /** Leest info opnieuw, bijvoorbeeld na een gelukte koppeling (device_id en koppelmodus veranderen). */
+  async refreshInfo(): Promise<DeviceInfo> {
+    const info = (await this.readJson("info")) as DeviceInfo | null;
+    if (!info) throw new Error("De slingbag gaf geen informatie terug.");
+    this.info = info;
+    this.chunk = this.usingFallbackChunk ? MIN_CHUNK : clampChunk(info.max_chunk);
+    return info;
+  }
+
   close() {
     this.unsubscribe?.();
     this.unsubscribe = null;
