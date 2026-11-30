@@ -1339,6 +1339,12 @@ paths:
       tags: [trends]
       operationId: generateClientDigest
       summary: Weekoverzicht (opnieuw) laten maken
+      description: |
+        Admin en begeleider. Het overzicht wordt op de achtergrond gemaakt (status `bezig`, daarna
+        `klaar` of `mislukt`). Het model krijgt alleen vaste cijfers en de opgeslagen korte
+        samenvattingen; signalen zonder geldige onderbouwing worden weggegooid. Een week zonder
+        gebruik krijgt een overzicht zonder modelaanroep. Daarnaast maakt een planner in de API na
+        afloop van elke week automatisch de ontbrekende overzichten.
       requestBody:
         required: true
         content:
@@ -1355,7 +1361,9 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Digest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
   /v1/trends/digests/{digestId}:
     get:
       tags: [trends]
@@ -1414,8 +1422,10 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/TrendQuestion" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/Validation" }
         "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
 
   # ---------------------------------------------------------------- ai
   /v1/device/ai/chat:
@@ -1602,7 +1612,7 @@ paths:
     get:
       tags: [ai]
       operationId: getAiUsage
-      summary: Kosten en gebruik van AI
+      summary: Kosten en gebruik van AI (admin)
       parameters:
         - $ref: "#/components/parameters/OrgHeader"
         - $ref: "#/components/parameters/From"
@@ -1614,6 +1624,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AiUsageReport" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Validation" }
 
 components:
   securitySchemes:
@@ -2510,19 +2522,60 @@ components:
         urgent: { type: integer }
         misunderstandings: { type: integer }
         avg_duration_s: { type: [number, "null"] }
-        activities_started: { type: integer }
+        invitations: { type: integer, description: Uitnodigingen voor een activiteit. }
+        activities_started: { type: integer, description: "Sessies met een keuze die met 'beginnen' begint (zelf of met hulp)." }
         activities_completed: { type: integer }
-        caretaker_help: { type: integer, description: Aantal hulp_begeleider-markeringen. }
+        activities_stopped: { type: integer }
+        completion_rate: { type: [number, "null"], description: Afgerond als percentage van gestart. }
+        caretaker_help: { type: integer, description: "Aantal hulp_begeleider-markeringen (aanwijzing, voorgedaan, overgenomen)." }
         by_category: { type: object, additionalProperties: { type: integer } }
         by_outcome: { type: object, additionalProperties: { type: integer } }
-        by_hour: { type: array, minItems: 24, maxItems: 24, items: { type: integer } }
+        by_outcome_group:
+          type: object
+          description: "Uitkomsten samengevat: opgelost_door_ai, begeleider_nodig, activiteit_gestart, niet_opgelost."
+          additionalProperties: { type: integer }
+        by_hour: { type: array, minItems: 24, maxItems: 24, items: { type: integer }, description: Lokale tijd (REPORT_TIMEZONE). }
+        by_weekday: { type: array, minItems: 7, maxItems: 7, items: { type: integer }, description: Maandag eerst. }
+    TrendChange:
+      type: object
+      required: [current, previous]
+      properties:
+        current: { type: integer }
+        previous: { type: integer }
+        change_pct: { type: [number, "null"], description: Null als de vorige waarde 0 was. }
+    TrendStepHelp:
+      type: object
+      required: [activity, total, by_kind]
+      properties:
+        activity: { type: string }
+        step: { type: [integer, "null"] }
+        total: { type: integer }
+        by_kind: { type: object, additionalProperties: { type: integer }, description: "aanwijzing, voorgedaan, overgenomen" }
+    RepeatedQuestion:
+      type: object
+      required: [text, count, category, first_at, last_at]
+      description: Gelijkende gesprekssamenvattingen, gegroepeerd op woordoverlap (zonder AI).
+      properties:
+        text: { type: string, description: Nieuwste samenvatting van de groep. }
+        count: { type: integer }
+        category: { type: string }
+        first_at: { type: string, format: date-time }
+        last_at: { type: string, format: date-time }
+        examples: { type: array, items: { type: string } }
     TrendAggregates:
       type: object
       required: [client_id, granularity, series]
       properties:
         client_id: { type: string, format: uuid }
         granularity: { type: string, enum: [dag, week] }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
         series: { type: array, items: { $ref: "#/components/schemas/TrendSeries" } }
+        totals: { $ref: "#/components/schemas/TrendSeries" }
+        previous_totals: { $ref: "#/components/schemas/TrendSeries" }
+        comparison: { type: object, additionalProperties: { $ref: "#/components/schemas/TrendChange" } }
+        caretaker_help_by_step: { type: array, items: { $ref: "#/components/schemas/TrendStepHelp" } }
+        repeated_questions: { type: array, items: { $ref: "#/components/schemas/RepeatedQuestion" } }
     TrendOverview:
       type: object
       required: [from, to, clients]
@@ -2530,6 +2583,10 @@ components:
         from: { type: string, format: date-time }
         to: { type: string, format: date-time }
         totals: { $ref: "#/components/schemas/TrendSeries" }
+        previous_totals: { $ref: "#/components/schemas/TrendSeries" }
+        comparison: { type: object, additionalProperties: { $ref: "#/components/schemas/TrendChange" } }
+        repeated_questions: { type: array, items: { $ref: "#/components/schemas/RepeatedQuestion" } }
+        caretaker_help_by_step: { type: array, items: { $ref: "#/components/schemas/TrendStepHelp" } }
         clients:
           type: array
           items:
@@ -2541,6 +2598,7 @@ components:
               display_name: { type: string }
               help_conversations: { type: integer }
               urgent: { type: integer }
+              previous_help_conversations: { type: integer }
               change_pct: { type: [number, "null"], description: Verandering t.o.v. de vorige periode. }
     Signal:
       type: object
@@ -2560,15 +2618,22 @@ components:
         status: { type: string, enum: [bezig, klaar, mislukt] }
         model: { type: [string, "null"] }
         summary: { type: [string, "null"] }
+        summary_evidence: { type: array, items: { type: string }, description: Cijfers waarop de samenvatting rust. }
         signals: { type: array, items: { $ref: "#/components/schemas/Signal" } }
         figures: { $ref: "#/components/schemas/TrendSeries" }
+        previous_figures: { $ref: "#/components/schemas/TrendSeries" }
+        error: { type: [string, "null"], description: Reden bij status mislukt. }
         created_at: { type: string, format: date-time }
     TrendToolCall:
       type: object
       required: [tool, arguments]
       properties:
-        tool: { type: string, examples: [hulpknop_per_dag, categorieen, uitkomsten, activiteiten] }
+        tool:
+          type: string
+          examples: [clienten_lijst, client_trend, periodes_vergelijken, top_categorieen, herhaalde_vragen]
         arguments: { type: object, additionalProperties: true }
+        ok: { type: boolean }
+        error: { type: string, description: Foutmelding die het model terugkreeg. }
     TrendQuestion:
       type: object
       required: [id, question, created_at]
@@ -2680,5 +2745,6 @@ components:
               input_tokens: { type: integer }
               output_tokens: { type: integer }
               audio_ms: { type: integer }
+              characters: { type: integer }
               cost_usd: { type: number }
               avg_latency_ms: { type: [number, "null"] }

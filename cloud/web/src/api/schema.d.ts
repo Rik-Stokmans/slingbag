@@ -1035,7 +1035,14 @@ export interface paths {
         /** AI-weekoverzichten van een cliënt */
         get: operations["listClientDigests"];
         put?: never;
-        /** Weekoverzicht (opnieuw) laten maken */
+        /**
+         * Weekoverzicht (opnieuw) laten maken
+         * @description Admin en begeleider. Het overzicht wordt op de achtergrond gemaakt (status `bezig`, daarna
+         *     `klaar` of `mislukt`). Het model krijgt alleen vaste cijfers en de opgeslagen korte
+         *     samenvattingen; signalen zonder geldige onderbouwing worden weggegooid. Een week zonder
+         *     gebruik krijgt een overzicht zonder modelaanroep. Daarnaast maakt een planner in de API na
+         *     afloop van elke week automatisch de ontbrekende overzichten.
+         */
         post: operations["generateClientDigest"];
         delete?: never;
         options?: never;
@@ -1228,7 +1235,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Kosten en gebruik van AI */
+        /** Kosten en gebruik van AI (admin) */
         get: operations["getAiUsage"];
         put?: never;
         post?: never;
@@ -1986,9 +1993,15 @@ export interface components {
             urgent: number;
             misunderstandings: number;
             avg_duration_s?: number | null;
+            /** @description Uitnodigingen voor een activiteit. */
+            invitations?: number;
+            /** @description Sessies met een keuze die met 'beginnen' begint (zelf of met hulp). */
             activities_started: number;
             activities_completed: number;
-            /** @description Aantal hulp_begeleider-markeringen. */
+            activities_stopped?: number;
+            /** @description Afgerond als percentage van gestart. */
+            completion_rate?: number | null;
+            /** @description Aantal hulp_begeleider-markeringen (aanwijzing, voorgedaan, overgenomen). */
             caretaker_help?: number;
             by_category?: {
                 [key: string]: number;
@@ -1996,14 +2009,59 @@ export interface components {
             by_outcome?: {
                 [key: string]: number;
             };
+            /** @description Uitkomsten samengevat: opgelost_door_ai, begeleider_nodig, activiteit_gestart, niet_opgelost. */
+            by_outcome_group?: {
+                [key: string]: number;
+            };
+            /** @description Lokale tijd (REPORT_TIMEZONE). */
             by_hour?: number[];
+            /** @description Maandag eerst. */
+            by_weekday?: number[];
+        };
+        TrendChange: {
+            current: number;
+            previous: number;
+            /** @description Null als de vorige waarde 0 was. */
+            change_pct?: number | null;
+        };
+        TrendStepHelp: {
+            activity: string;
+            step?: number | null;
+            total: number;
+            /** @description aanwijzing, voorgedaan, overgenomen */
+            by_kind: {
+                [key: string]: number;
+            };
+        };
+        /** @description Gelijkende gesprekssamenvattingen, gegroepeerd op woordoverlap (zonder AI). */
+        RepeatedQuestion: {
+            /** @description Nieuwste samenvatting van de groep. */
+            text: string;
+            count: number;
+            category: string;
+            /** Format: date-time */
+            first_at: string;
+            /** Format: date-time */
+            last_at: string;
+            examples?: string[];
         };
         TrendAggregates: {
             /** Format: uuid */
             client_id: string;
             /** @enum {string} */
             granularity: "dag" | "week";
+            /** Format: date-time */
+            from?: string;
+            /** Format: date-time */
+            to?: string;
             series: components["schemas"]["TrendSeries"][];
+            totals?: components["schemas"]["TrendSeries"];
+            previous_totals?: components["schemas"]["TrendSeries"];
+            comparison?: {
+                [key: string]: components["schemas"]["TrendChange"];
+            };
+            caretaker_help_by_step?: components["schemas"]["TrendStepHelp"][];
+            repeated_questions?: components["schemas"]["RepeatedQuestion"][];
         };
         TrendOverview: {
             /** Format: date-time */
@@ -2011,6 +2069,12 @@ export interface components {
             /** Format: date-time */
             to: string;
             totals?: components["schemas"]["TrendSeries"];
+            previous_totals?: components["schemas"]["TrendSeries"];
+            comparison?: {
+                [key: string]: components["schemas"]["TrendChange"];
+            };
+            repeated_questions?: components["schemas"]["RepeatedQuestion"][];
+            caretaker_help_by_step?: components["schemas"]["TrendStepHelp"][];
             clients: {
                 /** Format: uuid */
                 client_id: string;
@@ -2018,6 +2082,7 @@ export interface components {
                 display_name?: string;
                 help_conversations: number;
                 urgent?: number;
+                previous_help_conversations?: number;
                 /** @description Verandering t.o.v. de vorige periode. */
                 change_pct?: number | null;
             }[];
@@ -2043,22 +2108,31 @@ export interface components {
             status: "bezig" | "klaar" | "mislukt";
             model?: string | null;
             summary?: string | null;
+            /** @description Cijfers waarop de samenvatting rust. */
+            summary_evidence?: string[];
             signals?: components["schemas"]["Signal"][];
             figures?: components["schemas"]["TrendSeries"];
+            previous_figures?: components["schemas"]["TrendSeries"];
+            /** @description Reden bij status mislukt. */
+            error?: string | null;
             /** Format: date-time */
             created_at?: string;
         };
         TrendToolCall: {
             /**
-             * @example hulpknop_per_dag
-             * @example categorieen
-             * @example uitkomsten
-             * @example activiteiten
+             * @example clienten_lijst
+             * @example client_trend
+             * @example periodes_vergelijken
+             * @example top_categorieen
+             * @example herhaalde_vragen
              */
             tool: string;
             arguments: {
                 [key: string]: unknown;
             };
+            ok?: boolean;
+            /** @description Foutmelding die het model terugkreeg. */
+            error?: string;
         };
         TrendQuestion: {
             /** Format: uuid */
@@ -2167,6 +2241,7 @@ export interface components {
                 input_tokens?: number;
                 output_tokens?: number;
                 audio_ms?: number;
+                characters?: number;
                 cost_usd: number;
                 avg_latency_ms?: number | null;
             }[];
@@ -4389,7 +4464,9 @@ export interface operations {
                     "application/json": components["schemas"]["Digest"];
                 };
             };
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
         };
     };
     getDigest: {
@@ -4477,8 +4554,10 @@ export interface operations {
                     "application/json": components["schemas"]["TrendQuestion"];
                 };
             };
+            404: components["responses"]["NotFound"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Unavailable"];
         };
     };
     deviceAiChat: {
@@ -4744,6 +4823,8 @@ export interface operations {
                     "application/json": components["schemas"]["AiUsageReport"];
                 };
             };
+            403: components["responses"]["Forbidden"];
+            422: components["responses"]["Validation"];
         };
     };
 }

@@ -11,8 +11,10 @@ Het contract staat in [`openapi.yaml`](openapi.yaml) (OpenAPI 3.1) en is leidend
 | `cmd/api` | Werkt: configuratie, logging, migraties bij de start, health (`/healthz`, `/readyz`), publieke sleutels (`/v1/cloud-keys`), netjes afsluiten. |
 | `internal/platform/*` | Werkt en is getest: config, database met RLS-scope, migraties, auth (OIDC en ontwikkel-login), HTTP-hulpmiddelen, testdatabase. |
 | `internal/signing` | Werkt en is getest tegen de testvectoren: canonieke JSON en alle ondertekende berichten van het protocol. |
-| `migrations/0001_schema.sql` | Volledig schema voor alle domeinen, met RLS op elke tabel van een organisatie. |
-| `internal/org`, `templates`, `clients`, `devices`, `sync`, `live`, `trends`, `ai` | **Nog leeg.** Alleen een `Register`-functie en een `doc.go` met wat de eigenaar moet bouwen. De routes uit het contract geven nu 404. |
+| `migrations/0001_schema.sql` | Volledig schema voor alle domeinen, met RLS op elke tabel van een organisatie. `0009_trends_planner.sql` voegt een functie toe waarmee de planner van de weekoverzichten de actieve organisaties vindt. |
+| `internal/ai` | Werkt en is getest (tegen een nep-OpenRouter): AI-gateway voor de hulpknop (gesprek als stream, transcriptie, spraak, geheugen, vulzinnen), modellen per organisatie, kosten per aanroep, limiet per apparaat. |
+| `internal/trends` | Werkt en is getest (met een nep-model): aggregaten per cliënt en organisatie, AI-weekoverzicht met controle van elke uitspraak, planner, vraagbox met vijf vaste querytools. |
+| `internal/org`, `templates`, `clients`, `devices`, `sync`, `live` | **Nog leeg.** Alleen een `Register`-functie en een `doc.go` met wat de eigenaar moet bouwen. De routes uit het contract geven nu 404. |
 
 ## Mappen
 
@@ -77,10 +79,16 @@ Dit maakt zo nodig de organisatie, de medewerker en het lidmaatschap aan en geef
 | `DEV_TOKEN_SECRET` | willekeurig | Geheim voor ontwikkeltokens; verboden in prod. |
 | `CLOUD_SIGNING_KEY`, `CLOUD_SIGNING_KEY_ID` | tijdelijk in dev | Ed25519-seed (32 bytes, base64url of hex) en id; verplicht in prod. |
 | `CLOUD_PUBLIC_KEYS` | leeg | Oudere publieke sleutels die nog gelden: `id=base64url,…`. |
-| `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` | leeg, OpenRouter | Voor de AI-gateway (nog niet gebouwd). |
+| `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` | leeg, OpenRouter | Voor de AI-gateway en de trendomgeving. Zonder sleutel geven de AI-routes 503 (de Pi valt terug op Piper). |
 | `AI_CHAT_MODEL`, `AI_MEMORY_MODEL`, `AI_TRENDS_MODEL` | `anthropic/claude-sonnet-5.5` | Standaardmodellen voor nieuwe organisaties. |
 | `AI_TRANSCRIPTION_MODEL`, `AI_SPEECH_MODEL` | Voxtral, Gemini TTS | Zelfde modellen als de Pi nu gebruikt. |
 | `DEVICE_TOKEN_TTL`, `COMMAND_TOKEN_TTL`, `PAIRING_CODE_TTL` | `15m`, `60s`, `15m` | Geldigheid van apparaattokens, opdrachten en koppelcodes. |
+| `REPORT_TIMEZONE` | `Europe/Amsterdam` | Tijdzone voor dagen, uren en weken in trends en kostenoverzichten. |
+| `AI_DEVICE_RATE_PER_MIN`, `AI_DEVICE_BURST` | `60`, `20` | Limiet op AI-verzoeken per apparaat (per API-instantie). |
+| `AI_FILLER_DELAY_MS` | `1200` | Na zoveel ms zonder antwoord speelt de Pi een vulzin. |
+| `TRENDS_MAX_TOOL_STEPS` | `6` | Harde grens op modelaanroepen per vraag in de vraagbox (hooguit 10). |
+| `TRENDS_QUESTIONS_PER_HOUR` | `30` | Vragen per medewerker per uur. |
+| `TRENDS_SCHEDULER`, `TRENDS_SCHEDULER_INTERVAL` | aan, `1h` | `uit` zet de planner van de weekoverzichten uit; in `API_ENV=test` staat hij altijd uit. |
 
 ## Testen
 

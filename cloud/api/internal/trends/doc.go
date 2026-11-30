@@ -1,30 +1,37 @@
-// Package trends is de eigenaar van: trendomgeving voor professionals: aggregaten, weekoverzicht en vraagbox.
-//
-// Status: alleen een lege Register-functie. De eigenaar van dit pakket bouwt de logica hier,
-// zonder gedeelde bestanden aan te passen (cmd/api/main.go roept Register al aan).
+// Package trends is de trendomgeving voor professionals: aggregaten over het gebruik van de
+// hulpknop en de activiteiten, een AI-weekoverzicht per cliënt en een vraagbox.
 //
 // Routes (tag "trends"):
 //
-//	GET   /v1/trends/overview                          aggregaten voor de organisatie
-//	GET   /v1/trends/clients/{clientId}/aggregates     aggregaten per cliënt (per dag of week)
-//	GET   /v1/trends/clients/{clientId}/digests        AI-weekoverzichten
-//	POST  /v1/trends/clients/{clientId}/digests        weekoverzicht (opnieuw) laten maken
+//	GET   /v1/trends/overview                          organisatie: totalen, cliënten, vergelijking
+//	GET   /v1/trends/clients/{clientId}/aggregates     cliënt: reeks per dag of week en totalen
+//	GET   /v1/trends/clients/{clientId}/digests        weekoverzichten, nieuwste eerst
+//	POST  /v1/trends/clients/{clientId}/digests        weekoverzicht (opnieuw) laten maken (admin, begeleider)
 //	GET   /v1/trends/digests/{digestId}
 //	POST  /v1/trends/questions                         vraag in gewone taal
 //	GET   /v1/trends/questions                         eerdere vragen
 //
-// Tabellen: device_events, conversation_summaries (alleen lezen), trend_digests, trend_questions.
+// Opbouw:
+//   - aggregates.go: vaste SQL-aggregaten op device_events en conversation_summaries, altijd in
+//     een transactie met organisatiescope (RLS). Uren, weekdagen en weken in REPORT_TIMEZONE.
+//   - similarity.go: herhaalde vragen door gelijkende samenvattingen te groeperen (Jaccard op
+//     woorden, zonder AI).
+//   - digest.go: het weekoverzicht. Het model krijgt alleen cijfers met een sleutel en de korte
+//     samenvattingen. Elke uitspraak moet naar sleutels verwijzen, elk getal moet een van die
+//     waarden zijn en woorden die op een diagnose lijken zijn verboden; anders gooit de code de
+//     uitspraak weg. Een week zonder gebruik krijgt een overzicht zonder modelaanroep.
+//   - scheduler.go: maakt na elke week de ontbrekende overzichten (idempotent, veilig met meer
+//     instanties). Gebruikt slingbag_active_org_ids() uit migratie 0009.
+//   - questions.go: de vraagbox. Het model ziet alleen vijf vaste tools (clienten_lijst,
+//     client_trend, periodes_vergelijken, top_categorieen, herhaalde_vragen) met strikte
+//     argumenten; de Go-code voert ze uit binnen WithOrgTx. Nooit vrije SQL. Hooguit
+//     TRENDS_MAX_TOOL_STEPS modelaanroepen per vraag; elk antwoord eindigt met de zin dat het
+//     om signalen gaat en niet om een diagnose. Namen van cliënten gaan nooit naar het model,
+//     alleen hun code.
+//   - Kosten van elke modelaanroep in ai_usage (trends_overzicht of trends_vraag). Tests
+//     gebruiken ai.FakeLLM.
 //
-// Te bouwen:
-//   - Vaste, org-gebonden aggregaatfuncties (bijv. hulpknop per dag, categorieën, uitkomsten,
-//     misverstanden, activiteiten afgerond/afgebroken, tijdstip van de dag). Alles via WithOrgTx.
-//   - Vraagbox: het model mag alleen deze vaste functies als tools aanroepen, met gevalideerde
-//     parameters; nooit vrije SQL. Bewaar de toolaanroepen in trend_questions.tool_calls.
-//   - Teksten zijn signalen, geen diagnoses ("vaker hulp gevraagd in de avond", niet "gaat achteruit").
-//   - AI-aanroepen via internal/ai (kosten in ai_usage, purpose trends_overzicht of trends_vraag);
-//     in tests met een nep-client, nooit echte aanroepen.
-//
-// Algemene regels: alle databasetoegang via db.WithOrgTx met auth.Identity.Scope(); fouten via
-// httpx; routes met Go 1.22-patronen ("GET /v1/…/{id}"); contract eerst in openapi.yaml; tests
-// met testdb (echte PostgreSQL onder RLS).
+// Omgeving: REPORT_TIMEZONE (Europe/Amsterdam), TRENDS_MAX_TOOL_STEPS (6), TRENDS_QUESTIONS_PER_HOUR
+// (30), TRENDS_SCHEDULER (uit = geen planner; staat altijd uit in API_ENV=test),
+// TRENDS_SCHEDULER_INTERVAL (1h).
 package trends
