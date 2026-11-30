@@ -363,18 +363,8 @@ class HelpAssistant:
         self.prewarm_thread.start()
 
     def _system_prompt(self, now: datetime, hello: str) -> list[dict]:
-        config = self.config
-        today = [f"{entry['tijd']} {self._activity_name(entry['activiteit'])}"
-                 for entry in sorted(config["planning"], key=lambda e: e["tijd"])
-                 if entry.get("actief") and now.isoweekday() in entry["dagen"]]
-        text = prompts.system_prompt(config, self.memory.memories(), self.memory.open_requests(), now, today)
-        text += f"\nJe hebt het gesprek net geopend met: \"{hello}\""
-        # Cache-markering: bij elke volgende beurt hoeft het model de lange instructie niet opnieuw te lezen.
-        return [{"role": "system", "content": [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]}]
-
-    def _activity_name(self, activity_id: str) -> str:
-        activity = taal.activiteit(self.config_store.activity(activity_id), taal.taal(self.config))
-        return activity["naam"] if activity else activity_id
+        return prompts.conversation_system(self.config, self.memory.memories(), self.memory.open_requests(),
+                                           now, hello)
 
     def _add_turn(self, role: str, text: str) -> None:
         self.transcript.append({"rol": role, "tekst": text, "tijd": self.clock.now().isoformat(timespec="seconds")})

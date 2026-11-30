@@ -257,6 +257,24 @@ Geplande activiteiten vandaag: {', '.join(upcoming) if upcoming else 'geen'}.
 """ + (f"\n{ENGLISH}" if lang == "en" else "")
 
 
+def planned_today(config: dict, moment: datetime) -> list[str]:
+    """De actieve planningsmomenten van vandaag, zoals "10:30 koffiezetten"."""
+    lang = taal.taal(config)
+    names = {a["id"]: taal.activiteit(a, lang)["naam"] for a in config.get("activiteiten", [])}
+    return [f"{entry['tijd']} {names.get(entry['activiteit'], entry['activiteit'])}"
+            for entry in sorted(config.get("planning", []), key=lambda e: e["tijd"])
+            if entry.get("actief") and moment.isoweekday() in entry["dagen"]]
+
+
+def conversation_system(config: dict, memories: list[dict], open_requests: list[dict], moment: datetime,
+                        hello: str) -> list[dict]:
+    """Het systeembericht van een gesprek, zoals het naar het model gaat (ook gebruikt door evals/)."""
+    text = system_prompt(config, memories, open_requests, moment, planned_today(config, moment))
+    text += f"\nJe hebt het gesprek net geopend met: \"{hello}\""
+    # Cache-markering: bij elke volgende beurt hoeft het model de lange instructie niet opnieuw te lezen.
+    return [{"role": "system", "content": [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]}]
+
+
 def _requests_block(requests: str, name: str) -> str:
     if not requests:
         return "Geen."
