@@ -71,16 +71,71 @@ type Series struct {
 	ByOutcomeGroup      map[string]int `json:"by_outcome_group"`
 	ByHour              []int          `json:"by_hour"`
 	ByWeekday           []int          `json:"by_weekday"`
+	// RepeatedQuestions telt per categorie de gesprekken waarin dezelfde cliënt die dag al eerder
+	// een vraag in die categorie stelde (alleen uit de samenvattingen, nooit uit tekst).
+	RepeatedQuestions map[string]int `json:"repeated_questions"`
+	// CaretakerHelpByStep is de begeleiderhulp per activiteit en stap in deze periode.
+	CaretakerHelpByStep []SeriesStepHelp `json:"caretaker_help_by_step"`
 
 	durationSum int
+	stepIndex   map[stepKey]int
+}
+
+// SeriesStepHelp is de begeleiderhulp bij één stap binnen een reeks (TrendSeries in het contract).
+type SeriesStepHelp struct {
+	Activity string         `json:"activity"`
+	Step     *int           `json:"step"`
+	Count    int            `json:"count"`
+	ByKind   map[string]int `json:"by_kind"`
+}
+
+type stepKey struct {
+	activity string
+	step     int
+	hasStep  bool
+}
+
+func (s *Series) addStepHelp(activity string, step *int, kind string, n int) {
+	k := stepKey{activity: activity}
+	if step != nil {
+		k.step, k.hasStep = *step, true
+	}
+	if s.stepIndex == nil {
+		s.stepIndex = map[stepKey]int{}
+	}
+	i, ok := s.stepIndex[k]
+	if !ok {
+		var stepCopy *int
+		if step != nil {
+			v := *step
+			stepCopy = &v
+		}
+		s.CaretakerHelpByStep = append(s.CaretakerHelpByStep, SeriesStepHelp{Activity: activity, Step: stepCopy, ByKind: map[string]int{}})
+		i = len(s.CaretakerHelpByStep) - 1
+		s.stepIndex[k] = i
+	}
+	s.CaretakerHelpByStep[i].Count += n
+	s.CaretakerHelpByStep[i].ByKind[kind] += n
 }
 
 func newSeries(start time.Time) *Series {
 	return &Series{PeriodStart: start.Format(DateFormat), ByCategory: map[string]int{}, ByOutcome: map[string]int{},
-		ByOutcomeGroup: map[string]int{}, ByHour: make([]int, 24), ByWeekday: make([]int, 7)}
+		ByOutcomeGroup: map[string]int{}, ByHour: make([]int, 24), ByWeekday: make([]int, 7),
+		RepeatedQuestions: map[string]int{}, CaretakerHelpByStep: []SeriesStepHelp{}}
 }
 
 func (s *Series) finish() {
+	sort.SliceStable(s.CaretakerHelpByStep, func(i, j int) bool {
+		a, b := s.CaretakerHelpByStep[i], s.CaretakerHelpByStep[j]
+		if a.Count != b.Count {
+			return a.Count > b.Count
+		}
+		if a.Activity != b.Activity {
+			return a.Activity < b.Activity
+		}
+		return stepVal(a.Step) < stepVal(b.Step)
+	})
+	s.stepIndex = nil
 	if s.HelpConversations > 0 {
 		avg := round1(float64(s.durationSum) / float64(s.HelpConversations))
 		s.AvgDurationS = &avg
@@ -161,6 +216,64 @@ func (a Aggregator) collect(ctx context.Context, tx pgx.Tx, f Filter, from, to t
 			s.ByHour[hour] += n
 		}
 		s.ByWeekday[isoWeekday(day)] += n
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Herhaalde vragen: per cliënt, dag en categorie telt elk gesprek na het eerste mee.
+	rows, err = tx.Query(ctx, `
+		SELECT (s.started_at AT TIME ZONE $3)::date AS dag, s.category,
+		       (count(*) - count(DISTINCT s.client_id))::int
+		FROM conversation_summaries s
+		WHERE s.started_at >= $1 AND s.started_at < $2
+		  AND ($4::uuid IS NULL OR s.client_id = $4)
+		  AND ($5::uuid IS NULL OR s.client_id IN (SELECT c.id FROM clients c WHERE c.location_id = $5))
+		GROUP BY 1, 2`, from, to, a.TZ, client, location)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var day time.Time
+		var cat string
+		var n int
+		if err := rows.Scan(&day, &cat, &n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if n > 0 {
+			get(day).RepeatedQuestions[cat] += n
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Begeleiderhulp per activiteit en stap, per dag.
+	rows, err = tx.Query(ctx, `
+		SELECT (e.ts AT TIME ZONE $3)::date AS dag, e.activity, e.step, split_part(e.detail, ':', 1), count(*)::int
+		FROM device_events e
+		WHERE e.type = 'hulp_begeleider' AND e.detail ~ '^(aanwijzing|voorgedaan|overgenomen):'
+		  AND e.ts >= $1 AND e.ts < $2
+		  AND ($4::uuid IS NULL OR e.client_id = $4)
+		  AND ($5::uuid IS NULL OR e.client_id IN (SELECT c.id FROM clients c WHERE c.location_id = $5))
+		GROUP BY 1, 2, 3, 4
+		ORDER BY 1, 2, 3, 4`, from, to, a.TZ, client, location)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var day time.Time
+		var activity, kind string
+		var step *int
+		var n int
+		if err := rows.Scan(&day, &activity, &step, &kind, &n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		get(day).addStepHelp(activity, step, kind, n)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {

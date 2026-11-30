@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"log/slog"
+	"net/http/httptest"
 	"os"
 	"regexp"
 	"sort"
@@ -8,6 +11,10 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/live"
+	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/config"
+	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/trends"
 )
 
 // Elke operatie hoort bij precies één eigenaar (tag = Go-pakket, zie cloud/README.md).
@@ -203,4 +210,46 @@ func resolve(spec map[string]any, ref string) bool {
 		}
 	}
 	return true
+}
+
+// Elke operatie uit het contract heeft een route in de API: geen pad uit openapi.yaml geeft 404
+// omdat een pakket vergeten is hem te registreren.
+func TestEveryOperationHasRoute(t *testing.T) {
+	cfg, err := config.Load(env(map[string]string{"API_ENV": "dev"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, cleanup, err := setup(context.Background(), cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	mux := buildMux(d)
+	defer live.Release(d)
+	defer trends.Release(d)
+
+	spec := loadSpec(t)
+	paths, _ := spec["paths"].(map[string]any)
+	paramRe := regexp.MustCompile(`\{[A-Za-z]+\}`)
+	var missing []string
+	for path, item := range paths {
+		concrete := paramRe.ReplaceAllString(path, "00000000-0000-4000-8000-000000000001")
+		for _, m := range methods {
+			if _, ok := item.(map[string]any)[m]; !ok {
+				continue
+			}
+			req := httptest.NewRequest(strings.ToUpper(m), concrete, nil)
+			// De ontwikkel-login bestaat alleen met een database (en nooit in productie).
+			if path == "/v1/auth/dev/login" {
+				continue
+			}
+			if _, pattern := mux.Handler(req); pattern == "" {
+				missing = append(missing, strings.ToUpper(m)+" "+path)
+			}
+		}
+	}
+	sort.Strings(missing)
+	if len(missing) > 0 {
+		t.Fatalf("operaties zonder route:\n%s", strings.Join(missing, "\n"))
+	}
 }

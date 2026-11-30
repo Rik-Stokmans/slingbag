@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	stdsync "sync"
 	"syscall"
 	"time"
 
@@ -128,7 +129,13 @@ func setup(ctx context.Context, cfg config.Config, log *slog.Logger) (*app.Deps,
 		}
 		d.DB = pool
 		d.Devices = auth.DBDeviceLookup{Pool: pool}
-		cleanup = pool.Close
+		cleanup = func() {
+			// Eerst de achtergrondtaken stoppen (LISTEN-lus, hartslag, planner), dan de pool.
+			trends.Release(d)
+			live.Release(d)
+			sync.Release(d)
+			pool.Close()
+		}
 	} else {
 		log.Warn("geen DATABASE_URL: de API draait zonder database (alleen health en sleutels)")
 	}
@@ -151,6 +158,16 @@ func setup(ctx context.Context, cfg config.Config, log *slog.Logger) (*app.Deps,
 
 // buildHandler zet alle routes op één mux en voegt de gedeelde middleware toe.
 func buildHandler(d *app.Deps) http.Handler {
+	return httpx.Chain(buildMux(d),
+		httpx.RequestIDs(d.Log),
+		httpx.Recover,
+		httpx.AccessLog,
+		httpx.CORS(d.Config.CORSOrigins),
+	)
+}
+
+// buildMux registreert de routes van het platform en van alle domeinpakketten.
+func buildMux(d *app.Deps) *http.ServeMux {
 	mux := http.NewServeMux()
 	registerPlatform(mux, d)
 	auth.Register(mux, d.DB, d.Auth, d.Dev)
@@ -164,13 +181,30 @@ func buildHandler(d *app.Deps) http.Handler {
 	live.Register(mux, d)
 	trends.Register(mux, d)
 	ai.Register(mux, d)
+	wireClientChanges(d)
+	return mux
+}
 
-	return httpx.Chain(mux,
-		httpx.RequestIDs(d.Log),
-		httpx.Recover,
-		httpx.AccessLog,
-		httpx.CORS(d.Config.CORSOrigins),
-	)
+var clientHookOnce stdsync.Once
+
+// wireClientChanges koppelt internal/clients aan internal/sync: na elke vastgelegde wijziging
+// die de Pi raakt, maakt sync zo nodig een nieuw instellingenpakket en meldt dat aan het
+// apparaat. clients kent sync niet (geen importcyclus); de koppeling gebeurt hier, één keer per
+// proces. sync.MarkDirty gebruikt de laatst geregistreerde sync-service.
+func wireClientChanges(d *app.Deps) {
+	if d.DB == nil {
+		return
+	}
+	clientHookOnce.Do(func() {
+		clients.OnChange(func(ctx context.Context, orgID, clientID string) {
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if err := sync.MarkDirty(ctx, clientID); err != nil {
+				// Niet erg: het apparaat krijgt het pakket alsnog bij de volgende keer ophalen.
+				slog.Default().Warn("nieuw instellingenpakket maken mislukt", "org", orgID, "fout", err)
+			}
+		})
+	})
 }
 
 func registerPlatform(mux *http.ServeMux, d *app.Deps) {

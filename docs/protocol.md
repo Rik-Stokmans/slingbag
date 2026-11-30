@@ -282,14 +282,14 @@ De payload gebruikt de **sleutels en vormen van `config.json`** (zie `slingbag/c
 | `volume` | `clients.volume` | 0–100 |
 | `lampje` | `clients.led_mode` | `normaal`, `discreet`, `uit` |
 | `tijden` | `clients.timing` | `uitstel_min`, `pauze_max_min`, `sessie_max_min` |
-| `profielen[]` | `profiles` van de cliënt | per profiel: `id`=`key`, `naam`=`name`, `spreeksnelheid`=`speech_rate`, `antwoord_wachttijd_s`=`answer_wait_s`, `knopuitleg`=`button_explanation`, `korte_stappen`=`short_steps` |
+| `profielen[]` | `profiles` van de cliënt | per profiel: `id`=`key`, `naam`=`name`, `spreeksnelheid`=`speech_rate`, `antwoord_wachttijd_s`=`answer_wait_s`, `knopuitleg`=`button_explanation`, `korte_stappen`=`short_steps`, `spreekpauze_s`=`speech_pause_s` (alleen als ingevuld; ontbreekt het, dan houdt de Pi de eigen waarde van dat profiel) |
 | `profiel` | `clients.active_profile_id` → `profiles.key` | moet in `profielen` staan |
 | `activiteiten[]` | `client_activities` (alleen `enabled`) met hun vastgepinde `template_versions.content` | `id`=`client_activities.key`; inhoud = `content` met per veld de `overrides` eroverheen; `opname` altijd `null` |
 | `activiteiten[].stappen[].kort` | in de sjabloonversie of de override | optioneel, hooguit 200 tekens |
 | `activiteiten[].en` | `content.en` of override | optioneel |
 | `planning[]` | `schedules` waarvan de activiteit aan staat | `id`=`key`, `activiteit`=`client_activities.key`, `tijd`=`time_of_day`, `dagen`=`days`, `actief`=`active` |
 | `hulpknop.actief`, `geheugen_bijwerken`, `gesprekken_bewaren`, `bewaartermijn_dagen`, `spreekpauze_s`, `stilte_s`, `gesprek_max_min` | `clients.help_settings` | alleen meegestuurd als ingevuld |
-| `hulpknop.gebruiker.naam` | `clients.display_name` | weergavenaam, zoals de assistent de cliënt aanspreekt |
+| `hulpknop.gebruiker.naam` | `clients.display_name` | weergavenaam, zoals de assistent de cliënt aanspreekt; ingekort tot 60 tekens (de grens van de Pi) |
 | `hulpknop.gebruiker.aanspreekvorm`, `over`, `noodplan` | `clients.help_profile` | |
 | `hulpknop.begeleider.naam`, `relatie`, `bereikbaar`, `tijden` | `clients.caretaker` | `pushmelding` blijft lokaal |
 

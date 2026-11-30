@@ -275,6 +275,39 @@ func TestClientAggregates(t *testing.T) {
 	}
 }
 
+// De reeksen hebben ook herhaalde vragen per categorie en begeleiderhulp per stap (TrendSeries),
+// zodat de web-app ze per dag of week kan tonen.
+func TestSeriesRepeatedAndStepHelp(t *testing.T) {
+	w := newWorld(t)
+	w.seedWeek(t)
+	// Tweede vraag over de dag op 24 november: telt als één herhaling.
+	w.summary(t, w.a, "C-0001", "2026-11-24T11:00:00+01:00", "orientatie", "opgelost", false, 0, 40, "Vroeg welke dag het is.")
+	tok := w.token(t, w.a, auth.RoleReadOnly)
+	rec := w.do(t, "GET", "/v1/trends/clients/"+w.a.clients["C-0001"]+"/aggregates"+weekQuery(""), tok, nil)
+	if rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	var got ClientAggregates
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Series[1].RepeatedQuestions["orientatie"] != 1 || len(got.Series[0].RepeatedQuestions) != 0 ||
+		got.Totals.RepeatedQuestions["orientatie"] != 1 {
+		t.Fatalf("herhaalde vragen per reeks: %v / %v", got.Series[1].RepeatedQuestions, got.Totals.RepeatedQuestions)
+	}
+	day := got.Series[2].CaretakerHelpByStep
+	if len(day) != 1 || day[0].Activity != "koffie" || day[0].Step == nil || *day[0].Step != 2 || day[0].Count != 2 ||
+		day[0].ByKind["voorgedaan"] != 1 || day[0].ByKind["aanwijzing"] != 1 {
+		t.Fatalf("begeleiderhulp per stap in de reeks: %+v", day)
+	}
+	if len(got.Series[3].CaretakerHelpByStep) != 0 || got.Series[3].CaretakerHelpByStep == nil {
+		t.Fatalf("dag zonder hulp moet een lege lijst hebben: %+v", got.Series[3].CaretakerHelpByStep)
+	}
+	if len(got.Totals.CaretakerHelpByStep) != 1 || got.Totals.CaretakerHelpByStep[0].Count != 2 {
+		t.Fatalf("totaal: %+v", got.Totals.CaretakerHelpByStep)
+	}
+}
+
 func TestOverview(t *testing.T) {
 	w := newWorld(t)
 	w.seedWeek(t)

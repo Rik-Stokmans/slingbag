@@ -7,7 +7,22 @@ import { VitePWA } from "vite-plugin-pwa";
 // zodat de browser geen CORS nodig heeft. In productie zet je VITE_API_BASE.
 const apiTarget = process.env.VITE_API_PROXY ?? "http://localhost:8080";
 
-export default defineConfig({
+// Code van de nep-API (src/mocks en MSW) komt in chunks met het voorvoegsel "mock-". De echte
+// app laadt die nooit, dus ze gaan alleen in de PWA-precache bij de demobouw (--mode demo).
+const isMockModule = (id: string) => id.includes("/src/mocks/") || id.includes("/node_modules/msw/");
+
+export default defineConfig(({ mode }) => ({
+  build: {
+    rollupOptions: {
+      output: {
+        chunkFileNames: (chunk: { moduleIds: string[]; facadeModuleId: string | null }) =>
+          (chunk.facadeModuleId && isMockModule(chunk.facadeModuleId)) ||
+          (chunk.moduleIds.length > 0 && chunk.moduleIds.every(isMockModule))
+            ? "assets/mock-[name]-[hash].js"
+            : "assets/[name]-[hash].js",
+      },
+    },
+  },
   plugins: [
     react(),
     VitePWA({
@@ -27,6 +42,7 @@ export default defineConfig({
       workbox: {
         // API-verzoeken nooit uit de cache: altijd actuele gegevens.
         navigateFallbackDenylist: [/^\/v1\//],
+        globIgnores: mode === "demo" ? [] : ["**/assets/mock-*.js", "mockServiceWorker.js"],
         runtimeCaching: [],
       },
     }),
@@ -40,4 +56,4 @@ export default defineConfig({
     setupFiles: ["./src/test/setup.ts"],
     css: false,
   },
-});
+}));

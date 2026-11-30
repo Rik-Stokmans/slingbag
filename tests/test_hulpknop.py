@@ -393,7 +393,9 @@ def test_start_activity_from_conversation_goes_straight_to_step_one(helpenv):
     assert wait_until(lambda: assistant.phase == "luisteren")
     assistant.say_text("Ik wil koffie zetten maar weet niet hoe.")
     assert wait_until(lambda: helpenv.ended == ["koffie"])
-    assert helpenv.controller.state == BEGELEIDING and helpenv.controller.step == 0
+    # on_ended voegt eerst aan ended toe en roept daarna help_ended aan (andere thread): wacht op de overgang.
+    assert wait_until(lambda: helpenv.controller.state == BEGELEIDING)
+    assert helpenv.controller.step == 0
 
 
 def test_without_key_the_caretaker_is_warned_and_told_honestly(helpenv):

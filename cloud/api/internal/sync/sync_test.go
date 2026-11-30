@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/devices/devicestest"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/auth"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/db"
@@ -244,6 +246,50 @@ func TestMarkDirty(t *testing.T) {
 	_ = env.DB.Admin.QueryRow(ctx, `SELECT settings_version FROM devices WHERE id = $1`, dev.ID).Scan(&version)
 	if version != 2 {
 		t.Fatalf("settings_version = %d, verwacht 2 (eerste pakket en de wijziging)", version)
+	}
+}
+
+// De spreekpauze per profiel gaat mee naar de Pi (leeg = niet meesturen) en een lange
+// weergavenaam wordt ingekort tot wat de Pi accepteert.
+func TestPayloadProfilePauseAndLongName(t *testing.T) {
+	env := devicestest.New(t)
+	org := devicestest.SeedOrg(t, env.DB, "linde")
+	ctx := context.Background()
+	long := strings.Repeat("Wilhelmina ", 10) // 110 tekens
+	if _, err := env.DB.Admin.Exec(ctx, `UPDATE clients SET display_name = $2 WHERE id = $1`, org.Client, long); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.DB.Admin.Exec(ctx, `INSERT INTO profiles (org_id, client_id, key, name, speech_pause_s)
+		VALUES ($1, $2, 'traag', 'Traag', 2.5), ($1, $2, 'gewoon', 'Gewoon', NULL)`, org.ID, org.Client); err != nil {
+		t.Fatal(err)
+	}
+	var p sync.Payload
+	var errs []string
+	err := db.WithOrgTx(ctx, env.DB.App, db.Scope{OrgID: org.ID, Role: db.RoleSystem}, func(tx pgx.Tx) error {
+		var err error
+		p, errs, err = sync.BuildPayload(ctx, tx, org.Client)
+		return err
+	})
+	if err != nil || len(errs) != 0 {
+		t.Fatalf("payload: %v %v", err, errs)
+	}
+	raw, _ := json.Marshal(p)
+	if !strings.Contains(string(raw), `"id":"traag","naam":"Traag","spreeksnelheid":1,"antwoord_wachttijd_s":60,"knopuitleg":true,"korte_stappen":false,"spreekpauze_s":2.5}`) {
+		t.Fatalf("spreekpauze ontbreekt: %s", raw)
+	}
+	if strings.Contains(string(raw), `"naam":"Gewoon","spreeksnelheid":1,"antwoord_wachttijd_s":60,"knopuitleg":true,"korte_stappen":false,"spreekpauze_s"`) {
+		t.Fatalf("lege spreekpauze hoort niet mee te gaan: %s", raw)
+	}
+	name := p.Hulpknop["gebruiker"].(map[string]any)["naam"].(string)
+	if len([]rune(name)) > sync.MaxUserNameChars || !strings.HasPrefix(name, "Wilhelmina") || strings.HasSuffix(name, " ") {
+		t.Fatalf("naam niet goed ingekort: %q", name)
+	}
+	bad := p
+	bad.Profielen = append([]sync.PayloadProfile(nil), p.Profielen...)
+	tooLong := 7.0
+	bad.Profielen[0].SpreekpauzeS = &tooLong
+	if errs := sync.ValidatePayload(bad); len(errs) != 1 || !strings.Contains(errs[0], "spreekpauze") {
+		t.Fatalf("validatie: %v", errs)
 	}
 }
 

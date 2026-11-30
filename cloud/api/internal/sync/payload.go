@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -35,6 +36,9 @@ type PayloadProfile struct {
 	AntwoordWachttijdS int     `json:"antwoord_wachttijd_s"`
 	Knopuitleg         bool    `json:"knopuitleg"`
 	KorteStappen       bool    `json:"korte_stappen"`
+	// SpreekpauzeS is de stilte (s) waarna de hulpknop de beurt als klaar ziet. Leeg in de cloud
+	// = niet meesturen: de Pi houdt dan zijn eigen waarde voor dit profiel (docs/protocol.md 5.3).
+	SpreekpauzeS *float64 `json:"spreekpauze_s,omitempty"`
 }
 
 // PayloadPlan is één planningsmoment (config.json planning[]).
@@ -108,8 +112,8 @@ func BuildPayload(ctx context.Context, tx pgx.Tx, clientID string) (Payload, []s
 	}
 
 	// Profielen
-	rows, err := tx.Query(ctx, `SELECT id::text, key, name, speech_rate::float8, answer_wait_s, button_explanation, short_steps
-		FROM profiles WHERE client_id = $1 ORDER BY created_at, key`, clientID)
+	rows, err := tx.Query(ctx, `SELECT id::text, key, name, speech_rate::float8, answer_wait_s, button_explanation, short_steps,
+		speech_pause_s::float8 FROM profiles WHERE client_id = $1 ORDER BY created_at, key`, clientID)
 	if err != nil {
 		return p, nil, err
 	}
@@ -118,7 +122,7 @@ func BuildPayload(ctx context.Context, tx pgx.Tx, clientID string) (Payload, []s
 	for rows.Next() {
 		var id string
 		var pr PayloadProfile
-		if err := rows.Scan(&id, &pr.ID, &pr.Naam, &pr.Spreeksnelheid, &pr.AntwoordWachttijdS, &pr.Knopuitleg, &pr.KorteStappen); err != nil {
+		if err := rows.Scan(&id, &pr.ID, &pr.Naam, &pr.Spreeksnelheid, &pr.AntwoordWachttijdS, &pr.Knopuitleg, &pr.KorteStappen, &pr.SpreekpauzeS); err != nil {
 			rows.Close()
 			return p, nil, err
 		}
@@ -221,7 +225,8 @@ func buildHelp(displayName string, hp, ct, hs map[string]any) map[string]any {
 		return def
 	}
 	h["gebruiker"] = map[string]any{
-		"naam":          displayName,
+		// De Pi accepteert hooguit 60 tekens; de cloud staat 120 toe voor de weergavenaam.
+		"naam":          truncateRunes(strings.TrimSpace(displayName), MaxUserNameChars),
 		"aanspreekvorm": or(hp, "aanspreekvorm", "je"),
 		"over":          or(hp, "over", ""),
 		"noodplan":      or(hp, "noodplan", DefaultNoodplan),
@@ -233,6 +238,17 @@ func buildHelp(displayName string, hp, ct, hs map[string]any) map[string]any {
 		"tijden":     or(ct, "tijden", []any{}),
 	}
 	return h
+}
+
+// MaxUserNameChars is de langste naam die de Pi in hulpknop.gebruiker.naam accepteert.
+const MaxUserNameChars = 60
+
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return strings.TrimSpace(string(r[:n]))
 }
 
 // activityFields zijn de velden van een activiteit die een override per veld vervangt.

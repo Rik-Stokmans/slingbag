@@ -2134,13 +2134,13 @@ export interface components {
             /** @description Maandag eerst. */
             by_weekday?: number[];
             /**
-             * @description Optioneel. Per categorie het aantal gesprekken waarin dezelfde soort vraag (zelfde
-             *     categorie) die dag al eerder was gesteld. Afgeleid uit de samenvattingen, nooit uit tekst.
+             * @description Per categorie het aantal gesprekken waarin dezelfde cliënt die dag al eerder een vraag
+             *     in die categorie stelde. Afgeleid uit de samenvattingen, nooit uit tekst.
              */
             repeated_questions?: {
                 [key: string]: number;
             };
-            /** @description Optioneel. Begeleiderhulp per activiteit en stap, uit hulp_begeleider-gebeurtenissen. */
+            /** @description Begeleiderhulp per activiteit en stap in deze periode, uit hulp_begeleider-gebeurtenissen (meeste hulp eerst). */
             caretaker_help_by_step?: {
                 /** @description Activiteit-id (key) op de Pi. */
                 activity: string;

@@ -181,6 +181,11 @@ func validateProfiles(cfg map[string]any, errs *[]string) {
 				*errs = append(*errs, fmt.Sprintf("%s: '%s' moet aan of uit zijn.", where, k))
 			}
 		}
+		if v, present := prof["spreekpauze_s"]; present && v != nil {
+			if f, ok := isNumber(v); !ok || f < 0.6 || f > 5 {
+				*errs = append(*errs, where+": spreekpauze moet leeg zijn of tussen 0.6 en 5 seconden liggen.")
+			}
+		}
 	}
 	if id, _ := str(cfg["profiel"]); !ids[id] {
 		*errs = append(*errs, "Kies een bestaand gebruikersprofiel.")
