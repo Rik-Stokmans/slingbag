@@ -85,6 +85,8 @@ class HelpAssistant:
         self._urgent = False          # voor de samenvatting: spoedmelding gedaan
         self._contacted = False       # voor de samenvatting: begeleider gewaarschuwd
         self.prewarm_thread: threading.Thread | None = None
+        # Wordt na elk gesprek aangeroepen met (transcript, begin); de cloudkoppeling beslist of het weg mag.
+        self.on_transcript: Callable[[list[dict], datetime], object] | None = None
 
     # --- instellingen -------------------------------------------------------------
 
@@ -477,7 +479,8 @@ class HelpAssistant:
                 self.voice.prepare([text])
                 return None
             self._filler_used = True
-            self._log("opvulzin", f"{kind}: {text}")
+            # Alleen de soort ("denken", "uitzoeken", "bericht"): de zin zelf kan de naam van de begeleider bevatten.
+            self._log("opvulzin", kind)
             return path, text
 
         return take
@@ -657,20 +660,22 @@ class HelpAssistant:
 
     def _local_facts(self, ended_by: str) -> dict:
         """Wat de Pi zelf over het gesprek weet, zonder AI: telt mee in de samenvatting."""
+        # Waarden uit het protocol (6.4), zoals ook het model ze kiest (prompts.UITKOMSTEN).
         if self._next_activity:
             outcome = "activiteit_gestart"
         elif self._contacted:
-            outcome = "doorverwezen_naar_begeleider"
+            outcome = "begeleider_ingeschakeld"
         elif ended_by == "afgerond":
-            outcome = "geholpen"
+            outcome = "opgelost"
         elif ended_by in ("geen_ai", "fout"):
-            outcome = "niet_opgelost"
+            outcome = "technische_fout"
         else:
             outcome = "afgebroken"
         return {"beurten": sum(1 for t in self.transcript if t["rol"] == "gebruiker"),
                 "niet_verstaan": self._not_understood, "spoed": self._urgent, "uitkomst": outcome,
                 "categorie": ("activiteit" if self._next_activity else
-                              "contact_begeleider" if self._contacted else "overig")}
+                              "begeleider" if self._contacted else
+                              "technisch" if ended_by in ("geen_ai", "fout") else "overig")}
 
     def _known_names(self) -> list[str]:
         settings = self.settings
@@ -687,9 +692,14 @@ class HelpAssistant:
         """
         settings = self.settings
         local = local or {"beurten": sum(1 for t in transcript if t["rol"] == "gebruiker"),
-                          "niet_verstaan": 0, "spoed": False, "uitkomst": "geholpen", "categorie": "overig"}
+                          "niet_verstaan": 0, "spoed": False, "uitkomst": "opgelost", "categorie": "overig"}
         if settings.get("gesprekken_bewaren"):
             self.memory.save_conversation(started, transcript, settings["bewaartermijn_dagen"])
+        if self.on_transcript is not None:
+            try:
+                self.on_transcript(list(transcript), started)
+            except Exception:  # nooit de inhoud loggen, alleen dat het misging
+                log.warning("Transcriptie klaarzetten voor de cloud mislukt.")
         want_memory = settings.get("geheugen_bijwerken", True)
         want_summary = settings.get("samenvatting_maken", True)
         user_turns = local["beurten"]

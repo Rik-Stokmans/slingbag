@@ -39,9 +39,11 @@ class Runner:
     def __init__(self, ok=True):
         self.ok = ok
         self.calls = []
+        self.kwargs = []
 
     def __call__(self, cmd, **kwargs):
         self.calls.append(cmd)
+        self.kwargs.append(kwargs)
 
         class Result:
             returncode = 0 if self.ok else 10
@@ -56,7 +58,8 @@ def env(tmp_path):
     cloud = FakeCloud()
     runner = Runner()
     service = SlingbagService(tmp_path / "data", tmp_path / "stemmen", simulate=True, cloud_transport=cloud,
-                              cloud_options={"clock_synced": lambda: True, "wifi": WifiManager(runner)})
+                              cloud_options={"clock_synced": lambda: True, "wifi": WifiManager(runner),
+                                             "developer": True})
     service.speech.engine = Engine()
     service.audio.play = lambda *a, **k: None
     service.audio.set_volume = lambda v: None
@@ -90,8 +93,8 @@ def test_koppelen_met_code_en_ontkoppelen(env):
     pairing = json.loads((env.service.data_dir / "cloud.json").read_text())
     assert pairing["device_id"] == device_id and pairing["api_base"] == BASE
     assert "geheim" not in json.dumps(pairing) and not env.sync.pairing_mode()
-    # De code is eenmalig.
-    env.sync.unpair()
+    # De code is eenmalig. Ontkoppelen met internet meldt het ook aan de cloud.
+    assert env.sync.unpair() is True and env.cloud.unpaired == [device_id]
     assert not env.sync.paired() and not (env.service.data_dir / "cloud.json").exists()
     with pytest.raises(CloudHTTPError) as exc:
         env.sync.pair("K7QM-4R9X")
@@ -124,7 +127,8 @@ def test_instellingen_ophalen_controleren_en_toepassen(env):
     assert config["hulpknop"]["gebruiker"]["naam"] == "Cliënt A"
     assert config["speaker"]["naam"] == "Box"  # lokaal gebleven
     assert env.sync.applied_version() == 1
-    assert env.cloud.acks == [{"version": 1, "result": "toegepast"}]
+    # De bevestiging is een door de Pi ondertekend rapport (de nepcloud controleert de handtekening).
+    assert env.cloud.acks == [{"version": 1, "result": "toegepast", "errors": []}]
     # Spraak wordt voorbereid voor de nieuwe teksten (ook het korte profiel 'rustig').
     assert wait_until(lambda: env.service.speech.progress()["klaar"] >= 1)
     # Niets nieuws: geen tweede melding.
@@ -152,7 +156,7 @@ def test_melding_gaat_later_mee_als_de_verbinding_wegvalt(env):
         env.sync.cycle()
     assert env.sync.applied_version() == 1 and env.cloud.acks == []
     env.sync.cycle()
-    assert env.cloud.acks == [{"version": 1, "result": "toegepast"}]
+    assert env.cloud.acks == [{"version": 1, "result": "toegepast", "errors": []}]
     assert env.sync.store.get("melding_wachtend") is None
 
 
@@ -270,7 +274,7 @@ def test_gesprekssamenvatting_gaat_mee_zonder_gesprekstekst(env):
     device_id = pair(env)
     service = env.service
     service.config_store.update(lambda c: c["hulpknop"]["gebruiker"].update(naam="Ans"))
-    item = service.memory.add_summary({"categorie": "onrust_of_verwarring", "uitkomst": "geholpen", "spoed": False,
+    item = service.memory.add_summary({"categorie": "onrust", "uitkomst": "opgelost", "spoed": False,
                                        "beurten": 3, "niet_verstaan": 0,
                                        "korte_samenvatting": "Ans was onrustig en is gerustgesteld."},
                                       datetime.now(), 42, "afgerond", "ai")
@@ -363,11 +367,13 @@ def test_websocket_opdrachten_status_en_ping(env):
     with pytest.raises(ConnectionError):
         live.session()
     assert urls == [("wss://api.slingbag.test/v1/device/ws", True)]
-    kinds = [m["t"] for m in conn.sent]
-    assert kinds[0] == "status" and "ack" in kinds and "pong" in kinds
-    ack = next(m for m in conn.sent if m["t"] == "ack")
+    # Status en bevestiging gaan als ondertekend rapport: {"t":"report","report":{…}}.
+    kinds = [m["report"]["kind"] if m["t"] == "report" else m["t"] for m in conn.sent]
+    assert kinds[0] == "status" and "command_ack" in kinds and "pong" in kinds
+    ack = env.cloud.verify_report(next(m["report"] for m in conn.sent
+                                       if m["t"] == "report" and m["report"]["kind"] == "command_ack"), "command_ack")
     assert ack["result"] == "ok" and env.service.config_store.get()["volume"] == 40
-    status = conn.sent[0]
+    status = env.cloud.verify_report(conn.sent[0]["report"], "status")
     assert status["software"] == "0.6.0" and status["toestand"] == "rust" and "settings_version" in status
     assert env.sync._force_settings is True  # settings_available: meteen ophalen
     assert live.describe()["beschikbaar"] is True
@@ -464,17 +470,21 @@ def test_bluetooth_instellingen_opdracht_en_logboek(env):
     assert phone.read(SETTINGS_VERSION) == {"device_id": device_id, "version": 0}
     package = env.cloud.publish(device_id, copy.deepcopy(PAYLOAD), version=7)
     phone.write(SETTINGS, package)
-    assert phone.messages[-1] == {"t": "settings_result", "version": 7, "result": "toegepast", "errors": []}
+    # De bevestiging is door de Pi ondertekend; de telefoon geeft haar ongewijzigd door.
+    body = env.cloud.verify_report(phone.messages[-1], "settings_result")
+    assert body == {"t": "settings_result", "version": 7, "result": "toegepast", "errors": []}
     assert env.service.config_store.get()["lampje"] == "discreet"
-    # De telefoon kan een pakket niet veranderen.
+    # De telefoon kan een pakket niet veranderen; een vervalst pakket krijgt geen ondertekende bevestiging.
     forged = env.cloud.publish(device_id, copy.deepcopy(PAYLOAD), version=8)
     forged["payload"]["volume"] = 1
     phone.write(SETTINGS, forged)
-    assert phone.messages[-1]["result"] == "geweigerd" and env.service.config_store.get()["volume"] == 70
+    assert phone.messages[-1]["result"] == "geweigerd" and "signature" not in phone.messages[-1]
+    assert env.service.config_store.get()["volume"] == 70
     token = env.cloud.command(device_id, "volume", {"volume": 55})
     phone.write(COMMAND, token)
-    assert phone.messages[-1]["t"] == "ack" and phone.messages[-1]["result"] == "ok"
-    status = phone.read(STATUS)
+    ack = env.cloud.verify_report(phone.messages[-1], "command_ack")
+    assert ack["t"] == "ack" and ack["result"] == "ok" and ack["cmd_id"] == token["cmd_id"]
+    status = env.cloud.verify_report(phone.read(STATUS), "status")
     assert status["t"] == "status" and status["volume"] == 55 and status["settings_version"] == 7
     # Logboek lezen met cursor en relaytoken; de batch is door de Pi ondertekend.
     phone.write(LOG, {"after_seq": 0, "max": 200, "relay_token": env.cloud.relay_token(device_id)})
@@ -504,7 +514,10 @@ def test_bluetooth_setup_alleen_in_koppelmodus(env):
                         "claim_code": "k7qm-4r9x"})
     stages = [m["stage"] for m in phone.messages if m["t"] == "setup"]
     assert stages == ["wifi_verbinden", "wifi_ok", "koppelen", "gekoppeld"]
-    assert env.runner.calls[0][:6] == ["nmcli", "--wait", "40", "device", "wifi", "connect"]
+    # Het wachtwoord gaat via stdin naar nmcli (--ask), nooit op de opdrachtregel.
+    assert env.runner.calls[0] == ["nmcli", "--ask", "--wait", "40", "device", "wifi", "connect", "Thuis"]
+    assert "geheim-wachtwoord" not in json.dumps(env.runner.calls)
+    assert env.runner.kwargs[0]["input"] == "geheim-wachtwoord\n"
     assert all("geheim-wachtwoord" not in json.dumps(m) for m in phone.messages)
     assert "geheim-wachtwoord" not in (env.service.data_dir / "logboek.csv").read_text()
     assert env.sync.paired()
@@ -543,7 +556,8 @@ def test_bluetooth_status_bij_verandering(env):
     assert gatt.tick() is True and gatt.tick() is False
     env.service.call(lambda: env.service.controller.invite("koffie", "app"))
     assert gatt.tick() is True
-    assert phone.messages[-1]["toestand"] == "uitnodiging" and phone.messages[-1]["activiteit"] == "koffie"
+    status = env.cloud.verify_report(phone.messages[-1], "status")
+    assert status["toestand"] == "uitnodiging" and status["activiteit"] == "koffie"
 
 
 def test_bluetooth_werkt_met_een_werkthread(env):
@@ -551,7 +565,7 @@ def test_bluetooth_werkt_met_een_werkthread(env):
     gatt = BleGatt(env.sync, sleep=lambda s: None)
     phone = Phone(gatt)
     phone.write(COMMAND, env.cloud.command(device_id, "volume", {"volume": 33}))
-    assert wait_until(lambda: phone.messages and phone.messages[-1].get("t") == "ack")
+    assert wait_until(lambda: phone.messages and phone.messages[-1].get("kind") == "command_ack")
     gatt.close()
 
 
@@ -577,10 +591,13 @@ def test_hulpknop_via_de_ai_gateway(env):
     assert gateway.prewarm([{"role": "system", "content": "s"}]) == {"prompt_tokens": 5, "completion_tokens": 1}
     assert [u["soort"] for u in usage] == ["gesprek", "transcriptie", "stem", "geheugen", "opwarmen"]
     assert usage[0]["kosten_usd"] == 0.0001
-    # De router kiest de route uit de instelling; zonder koppeling rechtstreeks.
+    # Gekoppeld gaat de hulpknop standaard via de cloud; de instelling in de lokale app kan het uitzetten.
+    assert service.config_store.get()["cloud"]["hulpknop_via_cloud"] is True
+    assert service.ai.route() == "cloud" and service.ai.available()
+    service.config_store.update(lambda c: c["cloud"].update(hulpknop_via_cloud=False))
     assert service.ai.route() == "direct"
     service.config_store.update(lambda c: c["cloud"].update(hulpknop_via_cloud=True))
-    assert service.ai.route() == "cloud" and service.ai.available()
+    assert service.ai.route() == "cloud"
     env.sync.unpair()
     assert service.ai.route() == "direct"
     with pytest.raises(AIUnavailable):
@@ -686,8 +703,8 @@ def test_websocket_met_echte_websockets_bibliotheek(env):
         ws.send(json.dumps({"t": "command", "command": token}))
         while True:
             message = json.loads(ws.recv(timeout=5))
-            if message["t"] == "ack":
-                seen["ack"] = message
+            if message["t"] == "report" and message["report"]["kind"] == "command_ack":
+                seen["ack"] = env.cloud.verify_report(message["report"], "command_ack")
                 return
 
     server = serve(handler, "127.0.0.1", 0, subprotocols=["slingbag.v1"])
@@ -703,5 +720,6 @@ def test_websocket_met_echte_websockets_bibliotheek(env):
     finally:
         server.shutdown()
     assert seen["subprotocol"] == "slingbag.v1" and seen["auth"].startswith("Bearer sbd1.")
-    assert seen["first"]["t"] == "status" and seen["ack"]["result"] == "ok"
+    assert seen["first"]["t"] == "report" and seen["first"]["report"]["kind"] == "status"
+    assert seen["ack"]["result"] == "ok"
     assert env.service.config_store.get()["volume"] == 25

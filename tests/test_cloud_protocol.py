@@ -5,8 +5,11 @@ Python-kant tegen de vectoren die de Go-API maakt.
 """
 
 import copy
+import json
 import os
 import stat
+from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -363,7 +366,7 @@ def test_logboekregel_als_gebeurtenis():
 
 def test_samenvatting_als_gebeurtenis_zonder_namen():
     item = {"id": "abcd1234", "begin": "2026-11-30T14:00:36", "duur_s": 95, "einde": "afgerond", "bron": "ai",
-            "gesynchroniseerd": False, "categorie": "tijd_en_planning", "uitkomst": "geholpen", "spoed": False,
+            "gesynchroniseerd": False, "categorie": "orientatie", "uitkomst": "opgelost", "spoed": False,
             "beurten": 4, "niet_verstaan": 1,
             "korte_samenvatting": "Ans vroeg welke dag het is; Jan van der Berg komt morgen."}
     event = summary_event(item, user_name="Ans", caretaker_name="Jan van der Berg")
@@ -379,16 +382,152 @@ def test_samenvatting_als_gebeurtenis_zonder_namen():
 
 
 @pytest.mark.parametrize("uitkomst,einde,niet_verstaan,expected", [
-    ("doorverwezen_naar_begeleider", "afgerond", 0, "begeleider_ingeschakeld"),
+    # Waarden uit het protocol gaan ongewijzigd mee; er is geen omzettabel meer.
+    ("begeleider_ingeschakeld", "afgerond", 0, "begeleider_ingeschakeld"),
     ("activiteit_gestart", "afgerond", 0, "activiteit_gestart"),
+    ("doorverwezen_noodplan", "afgerond", 0, "doorverwezen_noodplan"),
+    ("technische_fout", "geen_ai", 0, "technische_fout"),
+    # Een onbekende (of oude) waarde wordt afgeleid uit wat de Pi weet.
     ("niet_opgelost", "geen_ai", 0, "technische_fout"),
-    ("niet_opgelost", "afgerond", 2, "niet_begrepen"),
-    ("niet_opgelost", "afgerond", 0, "afgebroken"),
+    ("geholpen", "afgerond", 2, "niet_begrepen"),
+    ("geholpen", "afgerond", 0, "afgebroken"),
     ("afgebroken", "stop", 0, "afgebroken"),
 ])
-def test_uitkomsten_omzetten(uitkomst, einde, niet_verstaan, expected):
+def test_uitkomsten_uit_het_protocol(uitkomst, einde, niet_verstaan, expected):
     item = {"begin": "2026-11-30T14:00:00", "duur_s": 10, "einde": einde, "categorie": "overig",
             "uitkomst": uitkomst, "spoed": True, "beurten": 1, "niet_verstaan": niet_verstaan,
             "korte_samenvatting": "x" * 400}
     summary = summary_event(item)["summary"]
     assert summary["outcome"] == expected and summary["urgent"] is True and len(summary["text"]) <= 300
+
+
+@pytest.mark.parametrize("categorie,einde,expected", [
+    ("orientatie", "afgerond", "orientatie"),
+    ("praktisch", "afgerond", "praktisch"),
+    ("begeleider", "afgerond", "begeleider"),
+    ("tijd_en_planning", "afgerond", "overig"),   # oude waarde van 0.5.1: niet meer omgezet
+    ("overig", "fout", "technisch"),
+])
+def test_categorie_uit_het_protocol(categorie, einde, expected):
+    item = {"begin": "2026-11-30T14:00:00", "duur_s": 10, "einde": einde, "categorie": categorie,
+            "uitkomst": "opgelost", "spoed": False, "beurten": 1, "niet_verstaan": 0, "korte_samenvatting": "x"}
+    assert summary_event(item)["summary"]["category"] == expected
+
+
+def test_samenvattingsprompt_gebruikt_de_waarden_van_het_protocol():
+    from slingbag import prompts
+    from slingbag.cloud import protocol
+
+    assert not hasattr(protocol, "CATEGORY_MAP") and not hasattr(protocol, "OUTCOME_MAP")
+    assert prompts.CATEGORIEEN == protocol.SUMMARY_CATEGORIES
+    assert prompts.UITKOMSTEN == protocol.SUMMARY_OUTCOMES
+    text = prompts.memory_prompt([], [{"rol": "gebruiker", "tekst": "Welke dag is het?"}], datetime(2026, 11, 30))
+    assert ", ".join(protocol.SUMMARY_CATEGORIES) in text and ", ".join(protocol.SUMMARY_OUTCOMES) in text
+    assert "taakhulp" not in text and "geholpen" not in text
+    # Het model kiest een protocolwaarde; die blijft zo staan, een oude waarde niet.
+    local = {"beurten": 2, "niet_verstaan": 0, "spoed": False, "uitkomst": "afgebroken"}
+    good = prompts.clean_summary({"categorie": "orientatie", "uitkomst": "opgelost", "korte_samenvatting": "x"},
+                                 [], local)
+    assert (good["categorie"], good["uitkomst"]) == ("orientatie", "opgelost")
+    old = prompts.clean_summary({"categorie": "taakhulp", "uitkomst": "geholpen", "korte_samenvatting": "x"}, [], local)
+    assert (old["categorie"], old["uitkomst"]) == ("overig", "afgebroken")
+
+
+# --- apparaatmeldingen (slingbag/device-report/v1) -------------------------------------------------
+
+REPORT_VECTORS = json.loads((Path(__file__).resolve().parent / "device_report_vectors.json").read_text("utf-8"))
+
+
+@pytest.mark.parametrize("vector", REPORT_VECTORS["vectors"], ids=lambda v: v["message"]["kind"])
+def test_apparaatmelding_volgens_de_eigen_vector(tmp_path, vector):
+    """Eigen vector (nagerekend met het Go-pakket signing); zie tests/device_report_vectors.json."""
+    from slingbag.cloud.protocol import device_report
+
+    message = vector["message"]
+    unsigned = {k: v for k, v in message.items() if k != "signature"}
+    assert canonical(unsigned).decode() == vector["unsigned_canonical"]
+    data = signing_input(DOMAINS["device_report"], message)
+    assert data.hex() == vector["signing_input_hex"] and data.startswith(b"slingbag/device-report/v1\n")
+    assert b64url(ed25519.sign(DEVICE_SEED, data)) == message["signature"]
+    # device_report() maakt precies dit bericht met de apparaatsleutel.
+    key = tmp_path / "apparaat.key"
+    key.write_bytes(DEVICE_SEED)
+    identity = DeviceIdentity(key)
+    made = device_report(identity, message["device_id"], message["kind"], message["body"],
+                         parse_utc(message["ts"]))
+    assert made == message and set(made) == {"device_id", "kind", "body", "ts", "signature"}
+    assert ed25519.verify(identity.public_key, data, b64url_decode(made["signature"]))
+    # Elke wijziging (bijvoorbeeld door de telefoon) maakt de handtekening ongeldig.
+    forged = copy.deepcopy(message)
+    forged["body"]["t"] = "x"
+    assert not ed25519.verify(identity.public_key, signing_input(DOMAINS["device_report"], forged),
+                              b64url_decode(message["signature"]))
+
+
+def test_apparaatmelding_tegen_de_gedeelde_testvectoren():
+    """Zodra docs/protocol-testvectors.json een device_report-vector heeft, moet de Pi die ook halen."""
+    vector = VECTORS.get("device_report")
+    if vector is None:
+        pytest.skip("docs/protocol-testvectors.json heeft (nog) geen device_report-vector")
+    vectors = vector if isinstance(vector, list) else [vector]
+    public = b64url_decode(VECTORS["keys"]["device"]["public_key"])
+    for item in vectors:
+        message = item["message"]
+        data = signing_input(DOMAINS["device_report"], message)
+        if "signing_input_hex" in item:
+            assert data.hex() == item["signing_input_hex"]
+        if "unsigned_canonical" in item:
+            assert canonical({k: v for k, v in message.items() if k != "signature"}).decode() == \
+                item["unsigned_canonical"]
+        assert set(message) == {"device_id", "kind", "body", "ts", "signature"}
+        assert ed25519.verify(public, data, b64url_decode(message["signature"]))
+        assert b64url(ed25519.sign(DEVICE_SEED, data)) == message["signature"]
+
+
+def test_apparaatmelding_alleen_bekende_soorten(tmp_path):
+    from slingbag.cloud.protocol import REPORT_KINDS, device_report
+
+    assert REPORT_KINDS == ("settings_result", "command_ack", "status")
+    assert DOMAINS["device_report"] == "slingbag/device-report/v1"
+    with pytest.raises(ValueError):
+        device_report(DeviceIdentity(tmp_path / "k"), DEVICE_ID, "logboek", {}, 0)
+
+
+# --- namen uit toelichtingen ----------------------------------------------------------------------
+
+def test_namen_vervangen():
+    from slingbag.cloud.protocol import scrub_names
+
+    text = "Bericht van Anna de Vries aan Jan; anna komt straks. Annabel blijft."
+    out = scrub_names(text, "Jan Jansen", "Anna de Vries")
+    assert out == "Bericht van de begeleider aan de gebruiker; de begeleider komt straks. Annabel blijft."
+    assert scrub_names("niets", "", "") == "niets" and scrub_names("", "Jan", "") == ""
+
+
+# --- herhaalde opdrachten (opslag) ----------------------------------------------------------------
+
+def test_opdrachten_bewaren_op_de_monotone_klok(tmp_path):
+    from slingbag.cloud.store import COMMAND_MARGIN_S, COMMAND_MEMORY_S, CloudStore, command_keep_s
+
+    # Met klok: tot expires_at plus de marge, minstens 30 minuten. Zonder klok: de hele looptijd plus marge.
+    assert command_keep_s(1000, 1060, 1000) == COMMAND_MEMORY_S
+    assert command_keep_s(1000, 1000 + 7200, 1000) == 7200 + COMMAND_MARGIN_S
+    assert command_keep_s(1000, 1000 + 7200, None) == 7200 + COMMAND_MARGIN_S
+    assert command_keep_s(1000, 1060, 99999) == COMMAND_MEMORY_S  # al verlopen: nooit negatief
+    store = CloudStore(tmp_path)
+    store.set_pairing({"device_id": DEVICE_ID, "api_base": "https://x"})
+    store.remember_command("a", {"t": "ack"}, 100.0, 160.0, 50.0, mono=10.0)
+    store.remember_command("b", {"t": "ack"}, 200.0, 260.0, 500.0, mono=10.0)
+    assert store.command_floor(mono=20.0) == (100.0, 0.0)
+    assert store.seen_command("a", mono=59.0) == {"t": "ack"}
+    # De wandklok doet er niet toe; na 50 s op de monotone klok is "a" vergeten en schuift de grens op.
+    assert store.seen_command("a", mono=61.0) is None
+    assert store.command_floor(mono=61.0) == (200.0, 100.0)
+    # Na een herstart (andere run) begint de bewaartijd opnieuw: onbekend hoeveel tijd er verstreek.
+    store.close()
+    again = CloudStore(tmp_path)
+    assert again.seen_command("b", mono=0.0) == {"t": "ack"}
+    assert again.seen_command("b", mono=float(COMMAND_MEMORY_S) - 1) == {"t": "ack"}
+    assert again.seen_command("b", mono=float(COMMAND_MEMORY_S) + 1) is None
+    assert again.command_floor(mono=float(COMMAND_MEMORY_S) + 1) == (None, 200.0)
+    again.close()

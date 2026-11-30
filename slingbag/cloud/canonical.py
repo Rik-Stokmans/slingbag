@@ -24,6 +24,7 @@ DOMAINS = {
     "pairing_claim": "slingbag/pairing-claim/v1",
     "event_batch": "slingbag/events/v1",
     "relay": "slingbag/relay/v1",
+    "device_report": "slingbag/device-report/v1",
 }
 
 

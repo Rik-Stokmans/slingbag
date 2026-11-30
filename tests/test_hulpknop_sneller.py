@@ -223,7 +223,9 @@ def test_trage_beurt_krijgt_een_opvulzin_die_niet_in_het_gesprek_komt(helpenv):
     sent = json.dumps(client.calls, ensure_ascii=False)
     assert "Ik kijk even in je planning" not in sent  # nooit in de geschiedenis voor het model
     assert len(voice.fillers) == 2 and voice.fillers[0] != voice.fillers[1]
-    assert "uitzoeken: Ik kijk even in je planning." in [r["detail"] for r in rows(helpenv, "opvulzin")]
+    # Alleen de soort opvulzin in het logboek, nooit de zin zelf.
+    assert "uitzoeken" in [r["detail"] for r in rows(helpenv, "opvulzin")]
+    assert all("planning" not in r["detail"] for r in rows(helpenv, "opvulzin"))
 
 
 def test_berichtzin_terwijl_het_model_na_de_melding_verder_denkt(helpenv):
@@ -242,6 +244,9 @@ def test_berichtzin_terwijl_het_model_na_de_melding_verder_denkt(helpenv):
     assert set(voice.prepared) <= voice.not_cached and voice.prepared  # niet-klare zin klaargezet
     assistant.say_text("Dag")
     assert wait_until(lambda: helpenv.ended)
+    # De berichtzin noemt de begeleider; in het logboek staat alleen de soort.
+    assert [r["detail"] for r in rows(helpenv, "opvulzin")] == ["bericht"]
+    assert "Anna" not in json.dumps([r["detail"] for r in rows(helpenv, "opvulzin")])
 
 
 def test_opvulzinnen_uit_betekent_geen_opvulzin(helpenv):
@@ -514,7 +519,8 @@ def test_kort_gesprek_slaat_de_geheugenaanroep_over(helpenv):
     assert client.memory_calls == []
     assert rows(helpenv, "geheugen_overgeslagen")[0]["detail"] == "1 beurt(en)"
     summary = MemoryStore(helpenv.tmp, FakeClock()).summaries()[0]
-    assert summary["bron"] == "pi" and summary["beurten"] == 1 and summary["uitkomst"] == "geholpen"
+    # Waarden uit het protocol (6.4): de Pi gebruikt ze zelf, zonder omzetting.
+    assert summary["bron"] == "pi" and summary["beurten"] == 1 and summary["uitkomst"] == "opgelost"
 
 
 def test_langer_gesprek_gebruikt_het_geheugenmodel(helpenv):
@@ -546,7 +552,7 @@ def test_standaardmodellen_en_keuzes():
 # --- 7. gestructureerde samenvatting --------------------------------------------------------------
 
 def test_samenvatting_zonder_namen_en_alleen_vaste_velden():
-    raw = {"categorie": "veiligheid", "uitkomst": "doorverwezen_naar_begeleider", "spoed": False, "beurten": 9,
+    raw = {"categorie": "gezondheid", "uitkomst": "begeleider_ingeschakeld", "spoed": False, "beurten": 9,
            "niet_verstaan": 1, "korte_samenvatting": "Jan Jansen viel; Anna is gewaarschuwd, bel 06-12345678.",
            "transcript": "Ik ben gevallen"}
     local = {"beurten": 3, "niet_verstaan": 2, "spoed": True, "uitkomst": "afgebroken"}
@@ -555,7 +561,7 @@ def test_samenvatting_zonder_namen_en_alleen_vaste_velden():
     assert "Jan" not in summary["korte_samenvatting"] and "Anna" not in summary["korte_samenvatting"]
     assert "12345678" not in summary["korte_samenvatting"]
     assert summary["beurten"] == 3 and summary["niet_verstaan"] == 2 and summary["spoed"] is True
-    assert summary["uitkomst"] == "doorverwezen_naar_begeleider"
+    assert summary["uitkomst"] == "begeleider_ingeschakeld" and summary["categorie"] == "gezondheid"
     odd = prompts.clean_summary({"categorie": "geheim", "uitkomst": "?"}, [], local)
     assert odd["categorie"] == "overig" and odd["uitkomst"] == "afgebroken"
 
@@ -564,7 +570,7 @@ def test_samenvatting_uit_dezelfde_aanroep_als_het_geheugen(helpenv):
     assistant, client, _ = helpenv.make([("Pak het kopje.", []), ("Dag.", [("gesprek_beeindigen", {})])])
     client.memory_answer = json.dumps({
         "toevoegen": [], "bijwerken": [], "verwijderen": [],
-        "samenvatting": {"categorie": "taakhulp", "uitkomst": "geholpen", "spoed": False, "beurten": 2,
+        "samenvatting": {"categorie": "praktisch", "uitkomst": "opgelost", "spoed": False, "beurten": 2,
                          "niet_verstaan": 0, "korte_samenvatting": "Jan kreeg hulp bij koffiezetten."}})
     helpenv.controller.start_help("knop")
     assert wait_until(lambda: assistant.phase == "luisteren")
@@ -575,7 +581,8 @@ def test_samenvatting_uit_dezelfde_aanroep_als_het_geheugen(helpenv):
     assert wait_until(lambda: store.summaries())
     item = store.summaries()[0]
     assert len(client.memory_calls) == 1  # één aanroep voor geheugen én samenvatting
-    assert item["bron"] == "ai" and item["categorie"] == "taakhulp" and item["beurten"] == 2
+    assert item["bron"] == "ai" and item["categorie"] == "praktisch" and item["uitkomst"] == "opgelost"
+    assert item["beurten"] == 2
     assert item["korte_samenvatting"] == "iemand kreeg hulp bij koffiezetten."
     assert item["gesynchroniseerd"] is False and item["einde"] == "afgerond"
     stored = (helpenv.tmp / "hulp" / "samenvattingen.json").read_text()
@@ -621,7 +628,7 @@ def test_api_kosten_samenvattingen_en_modelkeuzes(http):
     assert data["dagen"][0]["kosten_usd"] == 0.01 and data["recent"][0]["model"] == "m"
     assert client.delete("/api/hulp/kosten").status_code == 200
     assert client.get("/api/hulp/kosten").get_json()["dagen"] == []
-    service.memory.add_summary({"categorie": "overig", "uitkomst": "geholpen", "spoed": False, "beurten": 1,
+    service.memory.add_summary({"categorie": "overig", "uitkomst": "opgelost", "spoed": False, "beurten": 1,
                                 "niet_verstaan": 0, "korte_samenvatting": "Kort gesprek."},
                                FakeClock().now(), 12, "afgerond", "pi")
     assert client.get("/api/hulp/samenvattingen").get_json()[0]["korte_samenvatting"] == "Kort gesprek."

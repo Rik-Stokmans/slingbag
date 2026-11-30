@@ -3,8 +3,10 @@
 * ``<data>/cloud.json``: de koppeling zelf (``device_id``, ``org_id``, ``client_id``, ``api_base``,
   vertrouwde cloudsleutels uit het koppelantwoord). Geen geheimen; de privésleutel staat apart.
 * ``<data>/cloud/sync.sqlite3``: de outbox met gebeurtenissen (elk met een eigen ``seq``), de
-  syncstatus (toegepaste instellingenversie, cursor, laatste fout) en de opdrachten die al zijn
-  uitgevoerd. SQLite overleeft stroomuitval zonder half geschreven bestanden.
+  syncstatus (toegepaste instellingenversie, cursor, laatste fout), de opdrachten die al zijn
+  uitgevoerd, gebeurtenissen die de cloud blijvend weigert (quarantaine) en, alleen als de
+  organisatie dat voor de cliënt heeft aangezet, gesprekstranscripties die nog naar de cloud moeten.
+  SQLite overleeft stroomuitval zonder half geschreven bestanden.
 
 De outbox vult zich alleen terwijl de Pi gekoppeld is: gebeurtenissen van vóór het koppelen gaan
 niet mee, en elk nieuw ``device_id`` begint weer bij ``seq`` 1 (docs/protocol.md, paragraaf 6).
@@ -14,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -21,7 +24,10 @@ from pathlib import Path
 
 from .canonical import canonical
 
-COMMAND_MEMORY_S = 30 * 60  # zo lang onthoudt de Pi een uitgevoerde opdracht (herhaling)
+COMMAND_MEMORY_S = 30 * 60   # zo lang onthoudt de Pi een uitgevoerde opdracht minstens (herhaling)
+COMMAND_MARGIN_S = 10 * 60   # en daarnaast tot de looptijd van het token plus deze marge
+TRANSCRIPT_MAX_AGE_S = 7 * 24 * 3600  # transcripties die zo lang niet weg konden, vervallen
+TRANSCRIPT_MAX = 50
 
 
 def _atomic_json(path: Path, data) -> None:
@@ -49,15 +55,26 @@ class CloudStore:
             CREATE TABLE IF NOT EXISTS outbox (
                 seq INTEGER PRIMARY KEY, device_id TEXT NOT NULL, event TEXT NOT NULL, meta TEXT);
             CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS seen_commands (
-                cmd_id TEXT PRIMARY KEY, seen_at REAL NOT NULL, ack TEXT NOT NULL);
+            -- Uitgevoerde opdrachten. keep_until is een tijdstip op de monotone klok van deze run
+            -- (run); na een herstart kan die niet worden vergeleken en begint de bewaartijd opnieuw.
+            DROP TABLE IF EXISTS seen_commands;
+            CREATE TABLE IF NOT EXISTS opdrachten (
+                cmd_id TEXT PRIMARY KEY, ack TEXT NOT NULL, issued_at REAL NOT NULL, expires_at REAL NOT NULL,
+                keep_until REAL NOT NULL, run TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS quarantaine (
+                seq INTEGER PRIMARY KEY, event TEXT NOT NULL, reden TEXT NOT NULL, tijd REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS transcripten (
+                conversation_id TEXT PRIMARY KEY, body TEXT NOT NULL, aangemaakt REAL NOT NULL);
             -- Hoogste seq per device_id, ook na ontkoppelen: een seq wordt nooit hergebruikt.
             CREATE TABLE IF NOT EXISTS seq_marks (device_id TEXT PRIMARY KEY, next_seq INTEGER NOT NULL);
         """)
         self._pairing = self._read_pairing()
+        self.run_id = secrets.token_hex(8)
+        self._closed = False
 
     def close(self) -> None:
         with self._lock:
+            self._closed = True
             self._db.close()
 
     # --- koppeling -----------------------------------------------------------------------
@@ -111,7 +128,9 @@ class CloudStore:
                                  (device_id, json.loads(row[0]) if row else 1))
             self._db.execute("DELETE FROM outbox")
             self._db.execute("DELETE FROM kv")
-            self._db.execute("DELETE FROM seen_commands")
+            self._db.execute("DELETE FROM opdrachten")
+            self._db.execute("DELETE FROM quarantaine")
+            self._db.execute("DELETE FROM transcripten")
             self._db.execute("COMMIT")
         except Exception:
             self._db.execute("ROLLBACK")
@@ -121,6 +140,8 @@ class CloudStore:
 
     def get(self, key: str, default=None):
         with self._lock:
+            if self._closed:  # bij het afsluiten kan een achtergrondthread nog iets vragen
+                return default
             row = self._db.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
         return json.loads(row[0]) if row else default
 
@@ -198,17 +219,118 @@ class CloudStore:
                 raise
             return metas
 
-    # --- uitgevoerde opdrachten (herhaling) ----------------------------------------------------
+    def quarantine(self, seq: int, reason: str, placeholder: dict, now: float | None = None) -> bool:
+        """Zet een gebeurtenis die de cloud blijvend weigert apart en vult haar plek in de outbox.
 
-    def seen_command(self, cmd_id: str, now: float | None = None) -> dict | None:
+        De cloud bevestigt alleen een reeks zonder gaten (``ack_seq``); daarom komt op dezelfde ``seq``
+        een korte vervangende gebeurtenis zonder inhoud. Het origineel blijft lokaal in de quarantaine.
+        """
         now = time.time() if now is None else now
         with self._lock:
-            self._db.execute("DELETE FROM seen_commands WHERE seen_at < ?", (now - COMMAND_MEMORY_S,))
-            row = self._db.execute("SELECT ack FROM seen_commands WHERE cmd_id = ?", (cmd_id,)).fetchone()
+            row = self._db.execute("SELECT event FROM outbox WHERE seq = ?", (int(seq),)).fetchone()
+            if row is None:
+                return False
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                self._db.execute("INSERT OR REPLACE INTO quarantaine(seq, event, reden, tijd) VALUES(?, ?, ?, ?)",
+                                 (int(seq), row[0], reason[:300], now))
+                self._db.execute("UPDATE outbox SET event = ?, meta = NULL WHERE seq = ?",
+                                 (json.dumps({**placeholder, "seq": int(seq)}, ensure_ascii=False), int(seq)))
+                self._db.execute("COMMIT")
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+            return True
+
+    def quarantined(self) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute("SELECT seq, event, reden, tijd FROM quarantaine ORDER BY seq").fetchall()
+        return [{"seq": seq, "event": json.loads(event), "reden": reason, "tijd": at} for seq, event, reason, at in rows]
+
+    # --- uitgevoerde opdrachten (herhaling) ----------------------------------------------------
+    #
+    # Zonder gesynchroniseerde klok (de Pi 3B heeft geen klokbatterij) is de wandklok onbetrouwbaar.
+    # Daarom telt de bewaartijd op de monotone klok: een cmd_id blijft bewaard tot de looptijd van het
+    # token plus een marge voorbij is, en minstens 30 minuten. Wat vervalt, schuift de grens
+    # ``opdrachten_vergeten_tot`` op (hoogste issued_at van vergeten opdrachten).
+
+    def _purge_commands(self, mono: float) -> None:
+        stale = self._db.execute("SELECT cmd_id, issued_at, expires_at FROM opdrachten WHERE run != ?",
+                                 (self.run_id,)).fetchall()
+        for cmd_id, issued, expires in stale:
+            # Uit een vorige run: de verstreken tijd is onbekend, dus opnieuw de volledige bewaartijd.
+            self._db.execute("UPDATE opdrachten SET keep_until = ?, run = ? WHERE cmd_id = ?",
+                             (mono + command_keep_s(issued, expires, None), self.run_id, cmd_id))
+        gone = self._db.execute("SELECT MAX(issued_at) FROM opdrachten WHERE keep_until < ?", (mono,)).fetchone()[0]
+        if gone is not None:
+            self._db.execute("DELETE FROM opdrachten WHERE keep_until < ?", (mono,))
+            if gone > float(self.get("opdrachten_vergeten_tot", 0)):
+                self.set("opdrachten_vergeten_tot", gone)
+
+    def seen_command(self, cmd_id: str, mono: float | None = None) -> dict | None:
+        mono = time.monotonic() if mono is None else mono
+        with self._lock:
+            self._purge_commands(mono)
+            row = self._db.execute("SELECT ack FROM opdrachten WHERE cmd_id = ?", (cmd_id,)).fetchone()
         return json.loads(row[0]) if row else None
 
-    def remember_command(self, cmd_id: str, ack: dict, now: float | None = None) -> None:
+    def remember_command(self, cmd_id: str, ack: dict, issued: float, expires: float, keep_s: float,
+                         mono: float | None = None) -> None:
+        mono = time.monotonic() if mono is None else mono
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO opdrachten(cmd_id, ack, issued_at, expires_at, keep_until, run) "
+                             "VALUES(?, ?, ?, ?, ?, ?)",
+                             (cmd_id, json.dumps(ack, ensure_ascii=False), float(issued), float(expires),
+                              mono + keep_s, self.run_id))
+
+    def command_floor(self, mono: float | None = None) -> tuple[float | None, float]:
+        """(oudste issued_at die nog bewaard wordt, hoogste issued_at die al vergeten is)."""
+        mono = time.monotonic() if mono is None else mono
+        with self._lock:
+            self._purge_commands(mono)
+            oldest = self._db.execute("SELECT MIN(issued_at) FROM opdrachten").fetchone()[0]
+        return oldest, float(self.get("opdrachten_vergeten_tot", 0))
+
+    # --- transcripties (alleen met toestemming per cliënt) -------------------------------------
+
+    def add_transcript(self, conversation_id: str, body: dict, now: float | None = None) -> bool:
         now = time.time() if now is None else now
         with self._lock:
-            self._db.execute("INSERT OR REPLACE INTO seen_commands(cmd_id, seen_at, ack) VALUES(?, ?, ?)",
-                             (cmd_id, now, json.dumps(ack, ensure_ascii=False)))
+            if not self.device_id():
+                return False
+            self._db.execute("INSERT OR REPLACE INTO transcripten(conversation_id, body, aangemaakt) VALUES(?, ?, ?)",
+                             (conversation_id, json.dumps(body, ensure_ascii=False), now))
+            # Nooit meer dan een handvol bewaren: de oudste vervallen.
+            self._db.execute("DELETE FROM transcripten WHERE conversation_id NOT IN (SELECT conversation_id FROM "
+                             "transcripten ORDER BY aangemaakt DESC LIMIT ?)", (TRANSCRIPT_MAX,))
+            return True
+
+    def transcripts(self, now: float | None = None) -> list[dict]:
+        """Wachtende transcripties (oudste eerst); te oude vervallen eerst."""
+        now = time.time() if now is None else now
+        with self._lock:
+            self._db.execute("DELETE FROM transcripten WHERE aangemaakt < ?", (now - TRANSCRIPT_MAX_AGE_S,))
+            rows = self._db.execute("SELECT body FROM transcripten ORDER BY aangemaakt").fetchall()
+        return [json.loads(body) for (body,) in rows]
+
+    def drop_transcript(self, conversation_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM transcripten WHERE conversation_id = ?", (conversation_id,))
+
+    def clear_transcripts(self) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM transcripten")
+
+    def transcript_count(self) -> int:
+        with self._lock:
+            return self._db.execute("SELECT COUNT(*) FROM transcripten").fetchone()[0]
+
+
+def command_keep_s(issued: float, expires: float, now: float | None) -> float:
+    """Hoe lang (op de monotone klok) een uitgevoerde opdracht bewaard blijft.
+
+    Met een betrouwbare klok (``now``) tot ``expires_at`` plus de marge; zonder (``None``) de hele
+    looptijd van het token plus de marge. Altijd minstens ``COMMAND_MEMORY_S``.
+    """
+    remaining = (expires - now) if now is not None else (expires - issued)
+    return max(float(COMMAND_MEMORY_S), max(0.0, remaining) + COMMAND_MARGIN_S)

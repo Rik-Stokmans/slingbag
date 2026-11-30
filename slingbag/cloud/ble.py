@@ -15,6 +15,11 @@ De Pi is een BLE-peripheral met één GATT-service. Dit bestand heeft drie lagen
 Lezen van ``info``, ``status`` en ``instellingenversie`` werkt net als het logboek: elke
 leesactie geeft het volgende frame van het bericht; na het laatste frame begint een nieuwe
 leesactie weer met een vers bericht. Meestal past zo'n bericht in één frame.
+
+Wat de telefoon aan de cloud doorgeeft (pakketresultaat, opdrachtbevestiging en status) is door de
+Pi ondertekend: ``{"device_id","kind","body","ts","signature"}`` met domein
+``slingbag/device-report/v1`` (``CloudSync.report``). De telefoon stuurt het ongewijzigd door; zo kan
+hij geen bevestiging of status verzinnen of aanpassen.
 """
 
 from __future__ import annotations
@@ -183,7 +188,7 @@ class BleGatt:
                        for uuid in (COMMAND, SETTINGS, LOG, SETUP)}
         self._reads = {
             INFO: _ReadCursor(lambda: _json(self.info()), True),
-            STATUS: _ReadCursor(lambda: _json(self.sync.status_message()), True),
+            STATUS: _ReadCursor(lambda: _json(self.sync.report("status", self.sync.status_message())), True),
             SETTINGS_VERSION: _ReadCursor(lambda: _json(self.settings_version()), True),
             LOG: _ReadCursor(None, False),
         }
@@ -288,10 +293,12 @@ class BleGatt:
     def _dispatch(self, uuid: str, msg_id: int, message) -> None:
         try:
             if uuid == COMMAND:
-                self.notify_json(self.sync.handle_command(message, "bluetooth"))
+                self.notify_json(self.sync.command_report(message, self.sync.handle_command(message, "bluetooth")))
             elif uuid == SETTINGS:
                 result = self.sync.apply_package(message, "bluetooth")
-                self.notify_json({k: v for k, v in result.items() if k != "ack"})
+                body = {k: v for k, v in result.items() if k != "ack"}
+                # Alleen een pakket dat echt van de cloud kwam krijgt een ondertekende bevestiging.
+                self.notify_json(self.sync.report("settings_result", body) if result.get("ack") else body)
             elif uuid == LOG:
                 self._log_request(msg_id, message)
             elif uuid == SETUP:
@@ -327,7 +334,7 @@ class BleGatt:
         if signature == self._last_signature and now - self._last_status < 60:
             return False
         self._last_signature, self._last_status = signature, now
-        self.notify_json(self.sync.status_message())
+        self.notify_json(self.sync.report("status", self.sync.status_message()))
         return True
 
 

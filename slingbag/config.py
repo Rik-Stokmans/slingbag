@@ -100,12 +100,14 @@ DEFAULT_CONFIG = {
     # een instellingenpakket uit de cloud verandert dit nooit.
     "cloud": {
         "actief": True,
-        # Adres van de cloud-API; leeg = het adres uit slingbag/cloud_keys.json.
+        # Adres van de cloud-API, alleen voor ontwikkelen: telt alleen mee als de dienst met
+        # --cloud-ontwikkelen is gestart. Anders gelden de adressen uit slingbag/cloud_keys.json.
         "api_adres": "",
         # Alleen voor ontwikkelen: extra vertrouwde publieke cloudsleutels [{"key_id", "public_key"}].
         "extra_sleutels": [],
-        # Hulpknop via de AI-gateway van de cloud in plaats van rechtstreeks via OpenRouter.
-        "hulpknop_via_cloud": False,
+        # Hulpknop via de AI-gateway van de cloud zodra de slingbag gekoppeld is (standaard). Is de
+        # gateway onbereikbaar en staat er een eigen OpenRouter-sleutel op de Pi, dan rechtstreeks.
+        "hulpknop_via_cloud": True,
         # Bluetooth-doorgeven via de telefoon (GATT-server); werkt alleen met het pakket bless.
         "bluetooth": True,
     },

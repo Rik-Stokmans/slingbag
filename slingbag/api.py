@@ -28,6 +28,7 @@ _RECORDING_ID = re.compile(r"^[a-f0-9]{12}$")
 _ITEM_ID = re.compile(r"^[a-f0-9]{8}$")
 _CONVERSATION_ID = re.compile(r"^\d{8}-\d{6}$")
 MAX_UPLOAD = 15 * 1024 * 1024
+PAIRING_MODE_HINT = "Koppelen kan alleen in de koppelmodus. Houd op de slingbag geel en blauw samen 5 seconden vast."
 
 
 def _check_setup(message: dict) -> None:
@@ -379,26 +380,38 @@ def create_app(service) -> Flask:
 
     # --- cloud ------------------------------------------------------------------------
 
+    def cloud_overview_json() -> dict:
+        # Koppelmodus starten kan alleen op de slingbag zelf; in de simulatie (zonder knoppen) ook via de app.
+        return {**service.cloud.overview(), "koppelmodus_via_app": bool(service.panel.simulated)}
+
     @app.get("/api/cloud")
     def cloud_overview():
-        return jsonify(service.cloud.overview())
+        return jsonify(cloud_overview_json())
 
     @app.post("/api/cloud/koppelen")
     def cloud_pair():
+        """Koppelen met een koppelcode. Dezelfde regels als de hotspotpagina en bluetooth: alleen in
+        koppelmodus, niet als de slingbag al gekoppeld is, en alleen met een vertrouwd cloudadres."""
+        if not service.cloud.pairing_mode():
+            return error(PAIRING_MODE_HINT, 403)
+        if service.cloud.paired():
+            return error("De slingbag is al gekoppeld. Ontkoppel eerst.", 409)
         data = body()
         address = str(data.get("api_adres") or "").strip() or None
         try:
+            service.cloud.check_api_base(address)
             service.cloud.pair(str(data.get("code", "")), address)
         except ProtocolError as exc:
-            return error(str(exc), 422)
+            status = {"niet_toegestaan": 403, "al_gekoppeld": 409}.get(exc.code, 422)
+            return error(str(exc), status)
         except CloudError as exc:
             return error(str(exc), 502)
-        return jsonify(service.cloud.overview())
+        return jsonify(cloud_overview_json())
 
     @app.post("/api/cloud/ontkoppelen")
     def cloud_unpair():
-        service.cloud.unpair()
-        return jsonify(service.cloud.overview())
+        told = service.cloud.unpair()
+        return jsonify({**cloud_overview_json(), "cloud_ingelicht": told})
 
     @app.post("/api/cloud/sync")
     def cloud_sync():
@@ -409,8 +422,13 @@ def create_app(service) -> Flask:
 
     @app.post("/api/cloud/koppelmodus")
     def cloud_pairing_mode():
+        """Alleen in de simulatie: op een echte slingbag start de koppelmodus met het knopgebaar
+        (geel en blauw 5 seconden), zodat iemand op het netwerk de slingbag niet kan overnemen."""
+        if not service.panel.simulated:
+            return error("De koppelmodus start je op de slingbag zelf: houd geel en blauw samen 5 seconden vast.",
+                         403)
         service.cloud.start_pairing_mode()
-        return jsonify(service.cloud.overview())
+        return jsonify(cloud_overview_json())
 
     @app.get("/api/cloud/setup")
     def cloud_setup_state():
@@ -422,8 +440,9 @@ def create_app(service) -> Flask:
         """Hetzelfde setupbericht als via bluetooth, maar dan vanaf de koppelpagina (hotspot)."""
         message = {"t": "setup", "wifi": None, "claim_code": None, **body()}
         if not service.cloud.pairing_mode():
-            return error("Koppelen kan alleen in de koppelmodus. Houd op de slingbag geel en blauw "
-                         "samen 5 seconden vast.", 403)
+            return error(PAIRING_MODE_HINT, 403)
+        if message.get("claim_code") is not None and service.cloud.paired():
+            return error("De slingbag is al gekoppeld. Ontkoppel eerst.", 409)
 
         def run():
             try:

@@ -7,7 +7,8 @@ client) geïnstalleerd is. Zonder dat pakket blijft alles werken: de Pi vraagt d
 Eén eigen thread houdt de verbinding open: opnieuw verbinden na 1 s, 2 s, 4 s … hooguit 60 s
 met willekeur; elke 25 s een ``ping``; een status bij elke toestandswijziging en anders elke
 60 seconden. Opdrachten gaan door ``CloudSync.handle_command`` (zelfde controle als via
-bluetooth) en worden in de gebeurtenislus van de service uitgevoerd.
+bluetooth) en worden in de gebeurtenislus van de service uitgevoerd. Status en bevestigingen gaan
+als door de Pi ondertekend rapport: ``{"t":"report","report":{…}}`` (domein ``slingbag/device-report/v1``).
 """
 
 from __future__ import annotations
@@ -205,7 +206,7 @@ class LiveChannel:
         kind = message.get("t")
         if kind == "command":
             ack = self.sync.handle_command(message.get("command"), "websocket")
-            self._send(ack)
+            self._send({"t": "report", "report": self.sync.report("command_ack", ack)})
             self.send_status()
         elif kind == "settings_available":
             version = message.get("version")
@@ -221,6 +222,6 @@ class LiveChannel:
         now = self.monotonic()
         if not force and signature == self._last_signature and now - self._last_status < STATUS_EVERY_S:
             return False
-        self._send(self.sync.status_message())
+        self._send({"t": "report", "report": self.sync.report("status", self.sync.status_message())})
         self._last_signature, self._last_status = signature, now
         return True

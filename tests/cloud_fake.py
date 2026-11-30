@@ -8,6 +8,7 @@ samenvattingen, handtekeningen, idempotent op seq).
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import time
 import uuid
@@ -51,9 +52,15 @@ class FakeCloud:
         self.events: dict[str, dict[int, dict]] = {}
         self.acks: list[dict] = []
         self.requests: list[tuple] = []
+        self.urls: list[str] = []                  # volledige adressen (welke host kreeg het verzoek)
         self.batches: list[dict] = []
         self.offline = False
         self.fail_events = 0                       # zoveel keer 500 op events
+        self.reject_types: set[str] = set()        # gebeurtenistypen die de cloud met 422 weigert
+        self.transcripts: list[dict] = []
+        self.transcript_status = 201
+        self.transcript_put = True                 # False: de cloud kent alleen POST /v1/device/transcripts
+        self.unpaired: list[str] = []
         self.ai_requests: list[tuple[str, dict]] = []
         self.sse = [
             'data: {"choices":[{"delta":{"content":"Het is "}}]}',
@@ -93,6 +100,15 @@ class FakeCloud:
                                 "fingerprint": fingerprint(b64url_decode(CLOUD_PUBLIC)), "current": True}],
                 "api_base": BASE}
 
+    def verify_report(self, report: dict, kind: str) -> dict:
+        """Controleert een apparaatmelding zoals de API: handtekening met de apparaatsleutel, vorm en soort."""
+        assert set(report) == {"device_id", "kind", "body", "ts", "signature"}, report
+        assert report["kind"] == kind
+        device = self.devices[report["device_id"]]
+        assert ed25519.verify(b64url_decode(device["public_key"]), signing_input(DOMAINS["device_report"], report),
+                              b64url_decode(report["signature"]))
+        return report["body"]
+
     def ack_seq(self, device_id: str) -> int:
         seqs, n = self.events.get(device_id, {}), 0
         while n + 1 in seqs:
@@ -102,12 +118,16 @@ class FakeCloud:
     # --- transport ---------------------------------------------------------------------------
 
     def request(self, method, url, body=None, headers=None, timeout=20, stream=False):
+        self.urls.append(url)
         if self.offline:
             raise CloudOffline("Geen verbinding met de cloud (test).")
         parsed = urlparse(url)
         data = json.loads(body.decode("utf-8")) if body else None
         self.requests.append((method, parsed.path))
         handler = getattr(self, "_" + method.lower() + parsed.path.replace("/", "_").replace("-", "_"), None)
+        match = re.fullmatch(r"/v1/device/conversations/([A-Za-z0-9_-]{1,64})/transcript", parsed.path)
+        if match and method == "PUT" and self.transcript_put:
+            handler = lambda data, **kw: self._put_transcript(data, conversation_id=match.group(1), **kw)  # noqa: E731
         if handler is None:
             return self._json(404, {"error": {"code": "niet_gevonden", "message": "Onbekende route.",
                                               "request_id": "t"}})
@@ -190,13 +210,22 @@ class FakeCloud:
         return self._json(200, packages[-1])
 
     def _post_v1_device_settings_ack(self, data, device_id, query, stream):
-        self.acks.append(data)
+        # Zoals de API: alleen een door het apparaat ondertekend rapport settings_result.
+        body = self.verify_report(data, "settings_result")
+        assert data["device_id"] == device_id
+        self.acks.append({k: v for k, v in body.items() if k != "t"})
         return self._json(204, None)
 
     def _post_v1_device_events(self, data, device_id, query, stream):
         if self.fail_events:
             self.fail_events -= 1
             return self._json(500, {"error": {"code": "intern", "message": "Even niet.", "request_id": "t"}})
+        bad = {f"events[{i}].type": "Geweigerd (test)." for i, e in enumerate(data["events"])
+               if e["type"] in self.reject_types}
+        if bad:
+            self.batches.append({"geweigerd": [e["seq"] for e in data["events"]]})
+            return self._json(422, {"error": {"code": "validatie", "message": "Ongeldige gebeurtenis.",
+                                              "request_id": "t", "fields": bad}})
         assert data["device_id"] == device_id
         assert 1 <= len(data["events"]) <= 500
         self.batches.append(data)
@@ -219,6 +248,25 @@ class FakeCloud:
                 stored[event["seq"]] = event
                 accepted += 1
         return self._json(200, {"accepted": accepted, "duplicates": duplicates, "ack_seq": self.ack_seq(device_id)})
+
+    def _put_transcript(self, data, conversation_id, device_id, query, stream):
+        # PUT /v1/device/conversations/{conversation_id}/transcript, zoals de Go-API.
+        assert set(data) <= {"started_at", "turns", "summary_seq"} and {"started_at", "turns"} <= set(data)
+        return self._post_v1_device_transcripts({"conversation_id": conversation_id, **data}, device_id, query, stream)
+
+    def _post_v1_device_transcripts(self, data, device_id, query, stream):
+        assert set(data) == {"conversation_id", "started_at", "turns"}
+        assert 1 <= len(data["turns"]) <= 200
+        assert all(set(t) == {"role", "text"} and t["role"] in ("gebruiker", "assistent") for t in data["turns"])
+        assert len(json.dumps(data, ensure_ascii=False).encode("utf-8")) <= 128 * 1024
+        self.transcripts.append(data)
+        return self._json(self.transcript_status, {"id": data["conversation_id"]}
+                          if self.transcript_status < 300 else None)
+
+    def _post_v1_device_unpair(self, data, device_id, query, stream):
+        self.unpaired.append(device_id)
+        self.devices[device_id]["revoked"] = True
+        return self._json(204, None)
 
     # --- AI-gateway --------------------------------------------------------------------------
 

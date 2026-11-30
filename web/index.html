@@ -320,14 +320,14 @@
           <button id="cloud-koppelmodus" class="small">Koppelmodus (10 min)</button>
           <button id="cloud-ontkoppel" class="small danger">Ontkoppelen</button>
         </div>
-        <p class="muted small">Gekoppeld haalt de slingbag zijn activiteiten, planning en profielen uit de cloud en stuurt het logboek en per hulpknopgesprek alleen een korte samenvatting mee (zonder namen of gesprekstekst). Herinneringen en gesprekken blijven op de slingbag. Zonder internet werkt alles gewoon door en gaat het logboek later mee. Stem, speaker, eigen zinnen en de modelkeuzes blijven lokaal.</p>
-        <p class="muted small">Koppelmodus is nodig om via Bluetooth of het netwerk "Slingbag" (pagina /koppelen) de wifi in te stellen of opnieuw te koppelen. Op de slingbag zelf: geel en blauw samen 5 seconden vasthouden.</p>
-        <label class="switch"><input type="checkbox" data-pad="cloud.hulpknop_via_cloud"> Hulpknop via de AI-gateway van de cloud (geen eigen OpenRouter-sleutel nodig; model en stem kiest de organisatie)</label>
+        <p class="muted small">Gekoppeld haalt de slingbag zijn activiteiten, planning en profielen uit de cloud en stuurt het logboek en per hulpknopgesprek een korte samenvatting mee (zonder namen of gesprekstekst). De gesprekstekst gaat alleen mee als de zorgorganisatie dat voor deze cliënt heeft aangezet. Herinneringen blijven op de slingbag. Zonder internet werkt alles gewoon door en gaat het logboek later mee. Stem, speaker, eigen zinnen en de modelkeuzes blijven lokaal.</p>
+        <p class="muted small">Koppelmodus is nodig om via Bluetooth of het netwerk "Slingbag" (pagina /koppelen) de wifi in te stellen. Zet hem aan op de slingbag zelf: geel en blauw samen 5 seconden vasthouden. Opnieuw koppelen kan pas na ontkoppelen.</p>
+        <label class="switch"><input type="checkbox" data-pad="cloud.hulpknop_via_cloud"> Hulpknop via de AI-gateway van de cloud (standaard aan zodra de slingbag gekoppeld is; model en stem kiest de organisatie). Is de cloud onbereikbaar en staat er een eigen OpenRouter-sleutel op de slingbag, dan gaat de hulpknop rechtstreeks.</label>
         <details>
           <summary class="muted small">Ontwikkelen</summary>
           <label class="switch"><input type="checkbox" data-pad="cloud.actief"> Synchroniseren met de cloud</label>
           <label class="switch"><input type="checkbox" data-pad="cloud.bluetooth"> Doorgeven via de telefoon (Bluetooth)</label>
-          <label>Adres van de cloud-API (leeg = standaard)<input type="url" data-pad="cloud.api_adres" placeholder="https://…" autocomplete="off"></label>
+          <label>Adres van de cloud-API (telt alleen als de slingbag met --cloud-ontwikkelen is gestart)<input type="url" data-pad="cloud.api_adres" placeholder="https://…" autocomplete="off"></label>
           <p class="muted small">Extra vertrouwde cloudsleutels, alleen voor een eigen ontwikkelomgeving (de sleutel staat bij <code>GET /v1/cloud-keys</code>). Wie hier een sleutel toevoegt, kan de slingbag instellingen en opdrachten sturen.</p>
           <div id="cloud-sleutels"></div>
           <div class="row">

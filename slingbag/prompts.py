@@ -12,6 +12,7 @@ import re
 from datetime import datetime
 
 from . import taal
+from .cloud.protocol import SUMMARY_CATEGORIES, SUMMARY_OUTCOMES
 from .begeleider import DAGNAMEN, caretaker_name, describe_moment, is_available, next_available
 
 MAANDEN = ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus",
@@ -283,9 +284,10 @@ def _requests_block(requests: str, name: str) -> str:
             "gaat, en waarschuw alleen opnieuw als de gebruiker zegt dat het nog speelt of erger is geworden.")
 
 
-CATEGORIEEN = ("taakhulp", "tijd_en_planning", "contact_begeleider", "gezondheid", "medicatie", "veiligheid",
-               "onrust_of_verwarring", "gezelschap", "activiteit", "overig")
-UITKOMSTEN = ("geholpen", "doorverwezen_naar_begeleider", "activiteit_gestart", "niet_opgelost", "afgebroken")
+# Categorie en uitkomst zijn meteen de waarden uit het syncprotocol (docs/protocol.md, 6.4), zodat de
+# samenvatting zonder omzetting naar de cloud kan.
+CATEGORIEEN = SUMMARY_CATEGORIES
+UITKOMSTEN = SUMMARY_OUTCOMES
 SAMENVATTING_MAX = 200
 
 MEMORY_PROMPT = """\
@@ -309,8 +311,10 @@ Regels:
 Soorten: persoon, voorkeur, routine, gezondheid, afspraak, overig.
 
 Samenvatting (voor de begeleider en voor trends; zonder namen, zonder citaten):
-- categorie: een van {categorieen}.
-- uitkomst: een van {uitkomsten}.
+- categorie: een van {categorieen}. (orientatie = vragen over tijd, dag of plaats; praktisch = hulp
+  bij een taak; onrust = onrust of verwarring; begeleider = de gebruiker wilde de begeleider spreken.)
+- uitkomst: een van {uitkomsten}. (begeleider_ingeschakeld = er is een bericht naar de begeleider
+  gegaan; doorverwezen_noodplan = het noodplan is genoemd bij gevaar.)
 - spoed: true als er (mogelijk) gevaar was, anders false.
 - beurten: hoe vaak de gebruiker iets zei.
 - niet_verstaan: hoe vaak de assistent of de gebruiker elkaar niet begreep.
@@ -354,7 +358,7 @@ def clean_summary(data, names: list[str], local: dict) -> dict:
     """
     data = data if isinstance(data, dict) else {}
     category = data.get("categorie") if data.get("categorie") in CATEGORIEEN else "overig"
-    outcome = data.get("uitkomst") if data.get("uitkomst") in UITKOMSTEN else local.get("uitkomst", "geholpen")
+    outcome = data.get("uitkomst") if data.get("uitkomst") in UITKOMSTEN else local.get("uitkomst", "opgelost")
     text = " ".join(str(data.get("korte_samenvatting") or "").split())
     for name in sorted({n.strip() for n in names if n and len(n.strip()) > 1}, key=len, reverse=True):
         text = re.sub(rf"\b{re.escape(name)}\b", "iemand", text, flags=re.IGNORECASE)
