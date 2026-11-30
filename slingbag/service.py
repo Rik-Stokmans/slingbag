@@ -26,9 +26,11 @@ from .geheugen import MemoryStore
 from .hardware import create_panel
 from . import taal
 from .interaction import InteractionController, SystemClock, session_items
+from .kosten import CostLog
 from .logbook import Logbook
 from .microfoon import Microphone
 from .openrouter import KeyStore, OpenRouterClient
+from . import opvulzinnen
 from .scheduler import Planner
 from .speech import PiperEngine, SpeechLibrary
 from .stem import Voice
@@ -62,7 +64,9 @@ class SlingbagService:
         help_settings = lambda: self.config_store.get()["hulpknop"]  # noqa: E731
         self.keys = KeyStore(self.data_dir / "geheim" / "openrouter.key",
                              fallback=os.environ.get("OPENROUTER_API_KEY"))
-        self.ai = OpenRouterClient(self.keys, help_settings)
+        # Kosten en snelheid per AI-aanroep (alleen getallen, nooit tekst).
+        self.costs = CostLog(self.data_dir / "hulp" / "kosten.jsonl", self.clock)
+        self.ai = OpenRouterClient(self.keys, help_settings, on_usage=self.costs.record)
         self.memory = MemoryStore(self.data_dir, self.clock)
         self.voice = Voice(self.ai, self.speech, self.audio, help_settings,
                            lambda: taal.stem(self.config_store.get()), self.data_dir / "cache" / "hulp")
@@ -84,6 +88,7 @@ class SlingbagService:
         self.panel.set_mode(self.config_store.get()["lampje"])
         self.prepare_speech()
         self.memory.purge_conversations(self.config_store.get()["hulpknop"]["bewaartermijn_dagen"])
+        self.prepare_fillers()
         self.logbook.write(self.clock.now(), "", "opgestart", "rust", detail=f"versie {__version__}")
         self._thread.start()
 
@@ -153,6 +158,14 @@ class SlingbagService:
         self.speech.cleanup(keep)
         self.speech.prepare_async(jobs, voice)
 
+    def prepare_fillers(self) -> None:
+        """Zet de opvulzinnen van de hulpknop op de achtergrond alvast om naar spraak (zoals vaste zinnen)."""
+        config = self.config_store.get()
+        help_cfg = config["hulpknop"]
+        if not help_cfg.get("actief") or not help_cfg.get("opvulzinnen", {}).get("actief"):
+            return
+        self.voice.prepare(opvulzinnen.all_texts(opvulzinnen.for_config(config)))
+
     def set_volume_live(self, volume: int) -> int:
         """Volume aanpassen tijdens een sessie: meteen hoorbaar, opgeslagen en vastgelegd in het logboek."""
         volume = max(0, min(100, int(volume)))
@@ -190,6 +203,7 @@ class SlingbagService:
         self.audio.set_volume(self.config_store.get()["volume"])
         self.panel.set_mode(self.config_store.get()["lampje"])
         self.prepare_speech()
+        self.prepare_fillers()
         self.post(self.controller.clear_error)
 
     def shutdown(self) -> None:

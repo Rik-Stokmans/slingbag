@@ -12,6 +12,13 @@ Knoppen tijdens het gesprek (zelfde betekenis als in de rest van de slingbag):
     rood = stop het gesprek
 
 Het gesprek draait in een eigen thread; de interactiecontroller blijft zo vrij voor de knoppen.
+
+Sneller en goedkoper (0.5.1):
+* terwijl de begroeting speelt, zet een achtergrondthread de systeemprompt alvast in de cache van
+  het model (``cache_opwarmen``), zodat de eerste echte beurt sneller begint;
+* laat het antwoord op zich wachten, dan klinkt één korte opvulzin in dezelfde stem (opvulzinnen.py);
+* na een gesprek met minder dan ``geheugen_min_beurten`` beurten geen AI-aanroep voor het geheugen;
+* het geheugen en de samenvatting komen uit één aanroep met het eigen ``geheugenmodel``.
 """
 
 from __future__ import annotations
@@ -24,8 +31,9 @@ import time
 from datetime import datetime
 from typing import Callable
 
-from . import prompts, taal
+from . import opvulzinnen, prompts, taal
 from .begeleider import caretaker_name, describe_moment, is_available, next_available
+from .config import speaking_pause
 from .microfoon import Endpointer
 from .openrouter import AIUnavailable
 from .scheduler import Planner
@@ -71,6 +79,12 @@ class HelpAssistant:
         self._next_activity: str | None = None
         self._stop_reason = ""
         self._lock = threading.Lock()
+        self.fillers = opvulzinnen.FillerPicker()
+        self._filler_used = False     # hooguit één opvulzin per beurt
+        self._not_understood = 0      # voor de samenvatting: zo vaak niet verstaan
+        self._urgent = False          # voor de samenvatting: spoedmelding gedaan
+        self._contacted = False       # voor de samenvatting: begeleider gewaarschuwd
+        self.prewarm_thread: threading.Thread | None = None
 
     # --- instellingen -------------------------------------------------------------
 
@@ -111,6 +125,10 @@ class HelpAssistant:
             self._green = False
             self._next_activity = None
             self._stop_reason = ""
+            self._filler_used = False
+            self._not_understood = 0
+            self._urgent = False
+            self._contacted = False
             self.session = session
             self.transcript = []
             self.last_answer = []
@@ -222,7 +240,8 @@ class HelpAssistant:
             self.voice.reset()
             self.on_ended(self._next_activity)
             if user_turns:
-                threading.Thread(target=self._after_conversation, args=(transcript, started),
+                threading.Thread(target=self._after_conversation,
+                                 args=(transcript, started, ended_by, duration, self._local_facts(ended_by)),
                                  name="geheugen", daemon=True).start()
 
     def _readiness(self) -> str | None:
@@ -275,11 +294,12 @@ class HelpAssistant:
         settings = self.settings
         now = self.clock.now()
         hello = prompts.greeting(settings, now, taal.taal(self.config))
+        system = self._system_prompt(now, hello)
+        self._prewarm(system)  # loopt op de achtergrond terwijl de begroeting klinkt
         self._set_phase(SPREKEN)
         self.last_answer = self.voice.say(hello, cache=True, interrupted=self._interrupted)
         self._skip.clear()
         self._add_turn("assistent", hello)
-        system = self._system_prompt(now, hello)
         history: list[dict] = []
         deadline = time.monotonic() + settings["gesprek_max_min"] * 60
         silent_rounds = 0
@@ -309,6 +329,7 @@ class HelpAssistant:
                 return "stilte"
             silent_rounds = 0
             if not heard:
+                self._not_understood += 1
                 self._set_phase(SPREKEN)
                 self.voice.say(self._phrase("niet_verstaan"), cache=True, interrupted=self._interrupted)
                 self._skip.clear()
@@ -322,6 +343,24 @@ class HelpAssistant:
                 self.voice.say(self._phrase("lang"), cache=True, interrupted=self._stop.is_set)
                 return "maximale_duur"
         return "gestopt"
+
+    def _prewarm(self, system: list[dict]) -> None:
+        """Stuurt de systeemprompt één keer zonder antwoord naar het model, zodat die in de cache staat.
+
+        Draait in een eigen thread en blokkeert het gesprek nooit; een fout wordt alleen gelogd.
+        """
+        if not self.settings.get("cache_opwarmen", True) or not hasattr(self.client, "prewarm"):
+            return
+        messages = system + [{"role": "user", "content": "(De gebruiker heeft nog niets gezegd.)"}]
+
+        def run():
+            try:
+                self.client.prewarm(messages, prompts.TOOLS)
+            except Exception as exc:  # opwarmen is een versnelling, geen voorwaarde
+                log.info("Cache opwarmen mislukt: %s", exc)
+
+        self.prewarm_thread = threading.Thread(target=run, name="cache-opwarmen", daemon=True)
+        self.prewarm_thread.start()
 
     def _system_prompt(self, now: datetime, hello: str) -> list[dict]:
         config = self.config
@@ -385,7 +424,7 @@ class HelpAssistant:
 
         settings = self.settings
         if self.mic.available():
-            endpointer = Endpointer(pause_s=settings["spreekpauze_s"], no_speech_s=settings["stilte_s"])
+            endpointer = Endpointer(pause_s=self.pause_s(), no_speech_s=settings["stilte_s"])
             turn = self.mic.listen(endpointer, control, on_speech_start=lambda: None)
         else:
             turn = self._wait_without_microphone(control, settings["stilte_s"])
@@ -409,6 +448,10 @@ class HelpAssistant:
             self.last_error = str(exc)
             raise
 
+    def pause_s(self) -> float:
+        """Stilte waarna de beurt klaar is: uit het gebruikersprofiel, anders uit de hulpknop."""
+        return speaking_pause(self.config)
+
     def _wait_without_microphone(self, control, seconds: float):
         """Zonder microfoon (testmodus): wacht op getypte tekst uit de app of een knop."""
         from .microfoon import Turn
@@ -422,15 +465,47 @@ class HelpAssistant:
             time.sleep(0.05)
         return Turn("stilte")
 
+    # --- opvulzinnen ----------------------------------------------------------------------
+
+    def _filler_source(self, kind: str, planning: bool = False):
+        """Geeft de functie waarmee een antwoord om een opvulzin vraagt, of None als ze uit staan."""
+        filler_cfg = self.settings.get("opvulzinnen") or {}
+        if not filler_cfg.get("actief"):
+            return None
+
+        def take():
+            if self._filler_used or self._interrupted():
+                return None
+            previous = self.fillers.last
+            text = self.fillers.choose(opvulzinnen.for_config(self.config), kind, planning)
+            if not text:
+                return None
+            path = self.voice.cached(text)
+            if path is None:
+                # Nog niet omgezet: nu niet (dat duurt te lang), wel klaarzetten voor de volgende keer.
+                self.fillers.last = previous
+                self.voice.prepare([text])
+                return None
+            self._filler_used = True
+            self._log("opvulzin", f"{kind}: {text}")
+            return path, text
+
+        return take
+
     # --- antwoorden -------------------------------------------------------------------------
 
     def _respond(self, system: list[dict], history: list[dict]) -> bool:
         """Laat het model antwoorden (met tools). Geeft True als het gesprek moet stoppen."""
+        self._filler_used = False  # een nieuwe beurt van de gebruiker
+        last_user = history[-1]["content"] if history and history[-1]["role"] == "user" else ""
+        kind, planning = opvulzinnen.kind_for(last_user)
+        filler_after = float((self.settings.get("opvulzinnen") or {}).get("na_s", 1.2))
         for _ in range(MAX_TOOL_ROUNDS):
             self._set_phase(DENKEN)
             self._skip.clear()
             self._repeat_after = False
-            utterance = self.voice.utterance(self._interrupted)
+            utterance = self.voice.utterance(self._interrupted, filler=self._filler_source(kind, planning),
+                                             filler_after_s=filler_after)
             began = time.monotonic()
             first: dict = {}
 
@@ -452,7 +527,7 @@ class HelpAssistant:
 
             try:
                 result = self.client.chat_stream(system + history, prompts.TOOLS, on_text=on_text,
-                                                 should_stop=self._interrupted)
+                                                 should_stop=self._interrupted, meta=first)
             except AIUnavailable as exc:
                 utterance.finish()
                 utterance.wait()
@@ -472,6 +547,8 @@ class HelpAssistant:
             end = False
             needs_followup = False
             for call in result.tool_calls:
+                if call["function"]["name"] == "verbind_met_begeleider":
+                    kind, planning = opvulzinnen.BERICHT, False  # tijdens het wachten op de vervolgreactie
                 outcome, stop_after, followup = self._run_tool(call, spoke=bool(result.text.strip()))
                 history.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(outcome, ensure_ascii=False)})
                 end = end or stop_after
@@ -525,6 +602,8 @@ class HelpAssistant:
         now = self.clock.now()
         available = is_available(settings, now)
         name = caretaker_name(settings)
+        self._contacted = True
+        self._urgent = self._urgent or urgent
         request = self.memory.add_help_request(reason, urgent, available)
         pushed = self.notifier.send(urgent) if (available or urgent) else False
         self._log("hulp_begeleider", f"{'spoed' if urgent else 'geen spoed'}; "
@@ -586,17 +665,70 @@ class HelpAssistant:
 
     # --- na het gesprek -----------------------------------------------------------------------
 
-    def _after_conversation(self, transcript: list[dict], started: datetime) -> None:
+    def _local_facts(self, ended_by: str) -> dict:
+        """Wat de Pi zelf over het gesprek weet, zonder AI: telt mee in de samenvatting."""
+        if self._next_activity:
+            outcome = "activiteit_gestart"
+        elif self._contacted:
+            outcome = "doorverwezen_naar_begeleider"
+        elif ended_by == "afgerond":
+            outcome = "geholpen"
+        elif ended_by in ("geen_ai", "fout"):
+            outcome = "niet_opgelost"
+        else:
+            outcome = "afgebroken"
+        return {"beurten": sum(1 for t in self.transcript if t["rol"] == "gebruiker"),
+                "niet_verstaan": self._not_understood, "spoed": self._urgent, "uitkomst": outcome,
+                "categorie": ("activiteit" if self._next_activity else
+                              "contact_begeleider" if self._contacted else "overig")}
+
+    def _known_names(self) -> list[str]:
         settings = self.settings
+        names = [settings["gebruiker"].get("naam", ""), settings["begeleider"].get("naam", "")]
+        return names + [part for name in names for part in name.split() if len(part) > 2]
+
+    def _after_conversation(self, transcript: list[dict], started: datetime, ended_by: str = "einde",
+                            duration: float = 0.0, local: dict | None = None) -> None:
+        """Na het gesprek: eventueel bewaren, het geheugen bijwerken en een samenvatting vastleggen.
+
+        Eén AI-aanroep (JSON) levert zowel de geheugenwijzigingen als de samenvatting. Bij een kort
+        gesprek (minder dan ``geheugen_min_beurten`` beurten) is er geen aanroep; dan maakt de Pi zelf
+        een samenvatting uit wat hij heeft geteld.
+        """
+        settings = self.settings
+        local = local or {"beurten": sum(1 for t in transcript if t["rol"] == "gebruiker"),
+                          "niet_verstaan": 0, "spoed": False, "uitkomst": "geholpen", "categorie": "overig"}
         if settings.get("gesprekken_bewaren"):
             self.memory.save_conversation(started, transcript, settings["bewaartermijn_dagen"])
-        if not settings.get("geheugen_bijwerken", True) or not self.client.available():
+        want_memory = settings.get("geheugen_bijwerken", True)
+        want_summary = settings.get("samenvatting_maken", True)
+        user_turns = local["beurten"]
+        trivial = user_turns < settings.get("geheugen_min_beurten", 2)
+        data: dict | None = None
+        if (want_memory or want_summary) and trivial:
+            self.logbook.write(self.clock.now(), self.session, "geheugen_overgeslagen", "rust", "", "",
+                               f"{user_turns} beurt(en)")
+        elif (want_memory or want_summary) and self.client.available():
+            try:
+                answer = self.client.chat([{"role": "user", "content": prompts.memory_prompt(
+                    self.memory.memories(), transcript, self.clock.now())}], json_mode=True,
+                    model=settings.get("geheugenmodel") or settings["model"])
+                data = prompts.parse_json(answer)
+            except AIUnavailable as exc:
+                log.warning("Geheugen bijwerken mislukt: %s", exc)
+            if data is not None and want_memory:
+                counts = self.memory.apply_changes(data)
+                self.logbook.write(self.clock.now(), self.session, "geheugen_bijgewerkt", "rust", "", "",
+                                   ", ".join(f"{v} {k}" for k, v in counts.items()))
+        if not want_summary:
             return
-        try:
-            answer = self.client.chat([{"role": "user", "content": prompts.memory_prompt(
-                self.memory.memories(), transcript, self.clock.now())}], json_mode=True)
-            counts = self.memory.apply_changes(prompts.parse_json(answer))
-            self.logbook.write(self.clock.now(), self.session, "geheugen_bijgewerkt", "rust", "", "",
-                               ", ".join(f"{v} {k}" for k, v in counts.items()))
-        except AIUnavailable as exc:
-            log.warning("Geheugen bijwerken mislukt: %s", exc)
+        from_ai = data is not None and isinstance(data.get("samenvatting"), dict)
+        raw = data["samenvatting"] if from_ai else {
+            "categorie": local["categorie"],
+            "korte_samenvatting": ("Kort gesprek; niet door de AI samengevat." if trivial
+                                   else "Niet door de AI samengevat."),
+        }
+        summary = prompts.clean_summary(raw, self._known_names(), local)
+        item = self.memory.add_summary(summary, started, duration, ended_by, "ai" if from_ai else "pi")
+        self.logbook.write(self.clock.now(), self.session, "samenvatting_bewaard", "rust", "", "",
+                           f"{item['categorie']}; {item['uitkomst']}")

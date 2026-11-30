@@ -8,6 +8,7 @@ de herinneringen en de actuele situatie (tijd, planning, bereikbaarheid van de b
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 
 from . import taal
@@ -40,6 +41,9 @@ Je doel, in deze volgorde:
 
 # Hoe je praat (alles wat je schrijft wordt hardop voorgelezen)
 - Gewone spreektaal in het Nederlands. Korte zinnen van hooguit vijftien woorden.
+- Begin elk antwoord met een korte eerste zin van hooguit acht woorden, zodat de gebruiker je meteen
+  hoort. Die eerste zin zegt al iets wezenlijks, bijvoorbeeld "Het is nu kwart over tien." of "Dat
+  klinkt vervelend." Geen opvulling zoals "Goede vraag".
 - Hooguit drie zinnen per beurt. Eén vraag tegelijk, en eindig met die vraag of met wat de gebruiker
   nu kan doen.
 - Geen opsommingen, kopjes, sterretjes, emoji, afkortingen of haakjes. Schrijf tijden zoals je ze
@@ -261,10 +265,15 @@ def _requests_block(requests: str, name: str) -> str:
             "gaat, en waarschuw alleen opnieuw als de gebruiker zegt dat het nog speelt of erger is geworden.")
 
 
+CATEGORIEEN = ("taakhulp", "tijd_en_planning", "contact_begeleider", "gezondheid", "medicatie", "veiligheid",
+               "onrust_of_verwarring", "gezelschap", "activiteit", "overig")
+UITKOMSTEN = ("geholpen", "doorverwezen_naar_begeleider", "activiteit_gestart", "niet_opgelost", "afgebroken")
+SAMENVATTING_MAX = 200
+
 MEMORY_PROMPT = """\
 Je beheert het geheugen van een spraakassistent voor iemand met dementie. Hieronder staan de huidige
 herinneringen (met id) en het gesprek dat net is afgelopen. Bepaal welke herinneringen moeten worden
-toegevoegd, bijgewerkt of verwijderd.
+toegevoegd, bijgewerkt of verwijderd, en maak een korte, gestructureerde samenvatting van het gesprek.
 
 Regels:
 - Onthoud alleen wat bij een volgend gesprek helpt: namen en relaties, voorkeuren, gewoontes,
@@ -281,8 +290,19 @@ Regels:
 
 Soorten: persoon, voorkeur, routine, gezondheid, afspraak, overig.
 
+Samenvatting (voor de begeleider en voor trends; zonder namen, zonder citaten):
+- categorie: een van {categorieen}.
+- uitkomst: een van {uitkomsten}.
+- spoed: true als er (mogelijk) gevaar was, anders false.
+- beurten: hoe vaak de gebruiker iets zei.
+- niet_verstaan: hoe vaak de assistent of de gebruiker elkaar niet begreep.
+- korte_samenvatting: één neutrale zin van hooguit twintig woorden over waar het gesprek over ging en
+  hoe het afliep. Schrijf "de gebruiker" en "de begeleider", nooit een naam, adres, telefoonnummer
+  of letterlijke uitspraak.
+
 Antwoord alleen met JSON in deze vorm:
-{{"toevoegen": [{{"tekst": "...", "soort": "..."}}], "bijwerken": [{{"id": "...", "tekst": "..."}}], "verwijderen": ["id"]}}
+{{"toevoegen": [{{"tekst": "...", "soort": "..."}}], "bijwerken": [{{"id": "...", "tekst": "..."}}], "verwijderen": ["id"],
+ "samenvatting": {{"categorie": "...", "uitkomst": "...", "spoed": false, "beurten": 0, "niet_verstaan": 0, "korte_samenvatting": "..."}}}}
 
 Huidige herinneringen:
 {herinneringen}
@@ -297,7 +317,41 @@ def memory_prompt(memories: list[dict], transcript: list[dict], moment: datetime
                          ensure_ascii=False, indent=1)
     talk = "\n".join(f"{'Gebruiker' if t['rol'] == 'gebruiker' else 'Assistent'}: {t['tekst']}"
                      for t in transcript)
-    return MEMORY_PROMPT.format(datum=spoken_date(moment), herinneringen=current, gesprek=talk)
+    return MEMORY_PROMPT.format(datum=spoken_date(moment), herinneringen=current, gesprek=talk,
+                                categorieen=", ".join(CATEGORIEEN), uitkomsten=", ".join(UITKOMSTEN))
+
+
+def _count(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        return None
+    return int(value)
+
+
+def clean_summary(data, names: list[str], local: dict) -> dict:
+    """Controleert de samenvatting van het model en maakt er een veilige vaste vorm van.
+
+    Alleen de vaste velden komen erin (nooit de gesprekstekst). Bekende namen worden vervangen,
+    getallen die de Pi zelf heeft geteld gaan voor, en spoed telt als het model óf de Pi het zag.
+    ``local`` bevat ``beurten``, ``niet_verstaan``, ``spoed`` en ``uitkomst`` zoals de Pi ze zag.
+    """
+    data = data if isinstance(data, dict) else {}
+    category = data.get("categorie") if data.get("categorie") in CATEGORIEEN else "overig"
+    outcome = data.get("uitkomst") if data.get("uitkomst") in UITKOMSTEN else local.get("uitkomst", "geholpen")
+    text = " ".join(str(data.get("korte_samenvatting") or "").split())
+    for name in sorted({n.strip() for n in names if n and len(n.strip()) > 1}, key=len, reverse=True):
+        text = re.sub(rf"\b{re.escape(name)}\b", "iemand", text, flags=re.IGNORECASE)
+    text = re.sub(r"\+?\d[\d\s-]{7,}\d", "[nummer]", text)  # telefoonnummers en dergelijke
+    if len(text) > SAMENVATTING_MAX:
+        text = text[:SAMENVATTING_MAX - 1].rsplit(" ", 1)[0] + "…"
+    model_misunderstood = _count(data.get("niet_verstaan")) or 0
+    return {
+        "categorie": category,
+        "uitkomst": outcome,
+        "spoed": bool(data.get("spoed") is True or local.get("spoed")),
+        "beurten": int(local.get("beurten", 0)),
+        "niet_verstaan": max(int(local.get("niet_verstaan", 0)), model_misunderstood),
+        "korte_samenvatting": text,
+    }
 
 
 def parse_json(text: str) -> dict:

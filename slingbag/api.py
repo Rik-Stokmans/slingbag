@@ -12,7 +12,7 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, request, send_file, send_from_directory
 
 from .bluetooth import MAC
-from .config import ONLINE_STEMMEN, ConfigError
+from .config import MODELKEUZES, ONLINE_STEMMEN, ConfigError
 from .geheugen import SOORTEN
 from .openrouter import AIUnavailable
 from .speech import SpeechUnavailable
@@ -208,7 +208,7 @@ def create_app(service) -> Flask:
 
     @app.get("/api/hulp/opties")
     def help_options():
-        return jsonify({"online_stemmen": ONLINE_STEMMEN, "soorten": list(SOORTEN)})
+        return jsonify({"online_stemmen": ONLINE_STEMMEN, "soorten": list(SOORTEN), "modellen": MODELKEUZES})
 
     @app.get("/api/hulp/sleutel")
     def key_status():
@@ -319,6 +319,25 @@ def create_app(service) -> Flask:
     @app.delete("/api/hulp/gesprekken")
     def clear_conversations():
         service.memory.clear_conversations()
+        return jsonify({"ok": True})
+
+    @app.get("/api/hulp/samenvattingen")
+    def summaries():
+        return jsonify(service.memory.summaries()[::-1])
+
+    @app.delete("/api/hulp/samenvattingen")
+    def clear_summaries():
+        service.memory.clear_summaries()
+        return jsonify({"ok": True})
+
+    @app.get("/api/hulp/kosten")
+    def costs():
+        """Kosten en snelheid van de hulpknop: totalen per dag en de laatste aanroepen."""
+        return jsonify({"dagen": service.costs.daily_totals(), "recent": service.costs.recent(20)})
+
+    @app.delete("/api/hulp/kosten")
+    def clear_costs():
+        service.costs.clear()
         return jsonify({"ok": True})
 
     # --- logboek ----------------------------------------------------------------------
