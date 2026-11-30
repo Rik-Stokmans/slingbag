@@ -192,6 +192,13 @@ func (a *api) claim(w http.ResponseWriter, r *http.Request) error {
 		if !time.Now().Before(expires) {
 			return httpx.NotFound("Deze koppelcode is verlopen. Vraag een nieuwe code aan.")
 		}
+		var archived bool
+		if err := tx.QueryRow(r.Context(), `SELECT archived_at IS NOT NULL FROM clients WHERE id = $1`, clientID).Scan(&archived); err != nil {
+			return err
+		}
+		if archived {
+			return httpx.Conflict("De cliënt bij deze koppelcode is gearchiveerd.")
+		}
 		var existing string
 		var revoked bool
 		err = tx.QueryRow(r.Context(), `SELECT id::text, revoked_at IS NOT NULL FROM devices WHERE public_key = $1 FOR UPDATE`, []byte(pub)).
