@@ -1,0 +1,239 @@
+package sync
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Grenzen van een gebeurtenissenbatch (docs/protocol.md, 6.2).
+const (
+	MaxBatchEvents = 500
+	MaxBatchBytes  = 256 << 10
+)
+
+// TypeSummary is het gebeurtenistype van een gesprekssamenvatting.
+const TypeSummary = "gesprek_samenvatting"
+
+var (
+	typePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
+	uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+	// SummaryCategories en SummaryOutcomes volgen docs/protocol.md 6.4.
+	SummaryCategories = []string{"activiteit", "orientatie", "herinnering", "gezelschap", "praktisch", "gezondheid",
+		"onrust", "begeleider", "technisch", "overig"}
+	SummaryOutcomes = []string{"opgelost", "activiteit_gestart", "begeleider_ingeschakeld", "doorverwezen_noodplan",
+		"afgebroken", "niet_begrepen", "technische_fout"}
+)
+
+// Summary is de gestructureerde samenvatting van één hulpknopgesprek. Er zijn bewust geen
+// velden voor een transcriptie; onbekende velden worden geweigerd.
+type ConversationSummary struct {
+	Category          string `json:"category"`
+	Outcome           string `json:"outcome"`
+	Urgent            bool   `json:"urgent"`
+	Turns             int    `json:"turns"`
+	Misunderstandings int    `json:"misunderstandings"`
+	DurationS         int    `json:"duration_s"`
+	StartedAt         string `json:"started_at"`
+	Text              string `json:"text"`
+}
+
+// Event is één gebeurtenis uit het logboek van de Pi.
+type Event struct {
+	Seq      int64                `json:"seq"`
+	TS       string               `json:"ts"`
+	Type     string               `json:"type"`
+	Session  string               `json:"session"`
+	State    string               `json:"state"`
+	Activity string               `json:"activity"`
+	Step     *int32               `json:"step"`
+	Detail   string               `json:"detail"`
+	Summary  *ConversationSummary `json:"summary,omitempty"`
+}
+
+// EventBatch is de body van POST /v1/device/events en de relay-route.
+type EventBatch struct {
+	DeviceID  string  `json:"device_id"`
+	Events    []Event `json:"events"`
+	Signature string  `json:"signature,omitempty"`
+}
+
+// BatchResult is het antwoord (EventBatchResult).
+type BatchResult struct {
+	Accepted   int   `json:"accepted"`
+	Duplicates int   `json:"duplicates"`
+	AckSeq     int64 `json:"ack_seq"`
+}
+
+// ParseBatch leest een batch streng: onbekende velden (ook in summary) worden geweigerd.
+func ParseBatch(raw []byte) (EventBatch, error) {
+	var b EventBatch
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&b); err != nil {
+		return b, err
+	}
+	if dec.More() {
+		return b, fmt.Errorf("meer dan één JSON-waarde")
+	}
+	return b, nil
+}
+
+func tooLong(s string, n int) bool { return utf8.RuneCountInString(s) > n }
+
+// Validate controleert de batch; de sleutels van het resultaat wijzen het veld aan.
+func (b EventBatch) Validate() map[string]string {
+	fields := map[string]string{}
+	if !uuidPattern.MatchString(b.DeviceID) {
+		fields["device_id"] = "Ongeldig apparaat-id."
+	}
+	if len(b.Events) == 0 {
+		fields["events"] = "Stuur minstens één gebeurtenis."
+	}
+	if len(b.Events) > MaxBatchEvents {
+		fields["events"] = fmt.Sprintf("Stuur hooguit %d gebeurtenissen per keer.", MaxBatchEvents)
+		return fields
+	}
+	for i, e := range b.Events {
+		at := func(f string) string { return fmt.Sprintf("events[%d].%s", i, f) }
+		if e.Seq < 1 || e.Seq > 1<<53-1 {
+			fields[at("seq")] = "seq moet een geheel getal van 1 of hoger zijn."
+		}
+		if _, err := time.Parse(time.RFC3339, e.TS); err != nil {
+			fields[at("ts")] = "Gebruik een tijd met offset, bijvoorbeeld 2026-11-30T10:30:00+01:00."
+		}
+		if !typePattern.MatchString(e.Type) {
+			fields[at("type")] = "Ongeldig gebeurtenistype."
+		}
+		if tooLong(e.Session, 40) {
+			fields[at("session")] = "Hooguit 40 tekens."
+		}
+		if tooLong(e.State, 40) {
+			fields[at("state")] = "Hooguit 40 tekens."
+		}
+		if tooLong(e.Activity, 40) {
+			fields[at("activity")] = "Hooguit 40 tekens."
+		}
+		if e.Step != nil && *e.Step < 0 {
+			fields[at("step")] = "De stap kan niet negatief zijn."
+		}
+		if tooLong(e.Detail, 500) {
+			fields[at("detail")] = "Hooguit 500 tekens."
+		}
+		switch {
+		case e.Type == TypeSummary && e.Summary == nil:
+			fields[at("summary")] = "Een gesprek_samenvatting heeft een summary nodig."
+		case e.Type != TypeSummary && e.Summary != nil:
+			fields[at("summary")] = "Alleen een gesprek_samenvatting heeft een summary."
+		case e.Summary != nil:
+			for k, v := range e.Summary.validate() {
+				fields[at("summary."+k)] = v
+			}
+		}
+	}
+	return fields
+}
+
+func (s ConversationSummary) validate() map[string]string {
+	fields := map[string]string{}
+	if !slices.Contains(SummaryCategories, s.Category) {
+		fields["category"] = "Onbekende categorie."
+	}
+	if !slices.Contains(SummaryOutcomes, s.Outcome) {
+		fields["outcome"] = "Onbekende uitkomst."
+	}
+	if s.Turns < 0 || s.Turns > 500 {
+		fields["turns"] = "Tussen 0 en 500."
+	}
+	if s.Misunderstandings < 0 || s.Misunderstandings > 500 {
+		fields["misunderstandings"] = "Tussen 0 en 500."
+	}
+	if s.DurationS < 0 || s.DurationS > 7200 {
+		fields["duration_s"] = "Tussen 0 en 7200 seconden."
+	}
+	if _, err := time.Parse(time.RFC3339, s.StartedAt); err != nil {
+		fields["started_at"] = "Gebruik een tijd met offset."
+	}
+	if tooLong(s.Text, 300) {
+		fields["text"] = "Hooguit 300 tekens, zonder namen of citaten."
+	}
+	return fields
+}
+
+// ingest legt een gecontroleerde batch vast binnen tx (scope van de organisatie van het
+// apparaat). Dubbele seq's worden overgeslagen. ack_seq is de hoogste seq waarvoor alle
+// eerdere seq's binnen zijn.
+func ingest(ctx context.Context, tx pgx.Tx, orgID, deviceID string, b EventBatch, via string) (BatchResult, error) {
+	var (
+		ack      int64
+		clientID *string
+	)
+	if err := tx.QueryRow(ctx, `SELECT event_ack_seq, client_id::text FROM devices WHERE id = $1 FOR UPDATE`, deviceID).
+		Scan(&ack, &clientID); err != nil {
+		return BatchResult{}, err
+	}
+	n := len(b.Events)
+	seqs := make([]int64, n)
+	ts := make([]time.Time, n)
+	types := make([]string, n)
+	sessions := make([]string, n)
+	states := make([]string, n)
+	activities := make([]string, n)
+	steps := make([]*int32, n)
+	details := make([]string, n)
+	for i, e := range b.Events {
+		t, _ := time.Parse(time.RFC3339, e.TS)
+		seqs[i], ts[i], types[i], sessions[i], states[i], activities[i], steps[i], details[i] =
+			e.Seq, t, e.Type, e.Session, e.State, e.Activity, e.Step, e.Detail
+	}
+	rows, err := tx.Query(ctx, `INSERT INTO device_events (org_id, device_id, client_id, seq, ts, type, session, state, activity, step, detail, via)
+		SELECT $1, $2, $3, e.seq, e.ts, e.type, e.session, e.state, e.activity, e.step, e.detail, $4
+		FROM unnest($5::bigint[], $6::timestamptz[], $7::text[], $8::text[], $9::text[], $10::text[], $11::int[], $12::text[])
+			AS e(seq, ts, type, session, state, activity, step, detail)
+		ON CONFLICT (device_id, seq) DO NOTHING
+		RETURNING seq`, orgID, deviceID, clientID, via, seqs, ts, types, sessions, states, activities, steps, details)
+	if err != nil {
+		return BatchResult{}, err
+	}
+	inserted, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return BatchResult{}, err
+	}
+	accepted := map[int64]bool{}
+	for _, s := range inserted {
+		accepted[s] = true
+	}
+	for _, e := range b.Events {
+		if e.Summary == nil || !accepted[e.Seq] {
+			continue
+		}
+		started, _ := time.Parse(time.RFC3339, e.Summary.StartedAt)
+		sm := e.Summary
+		if _, err := tx.Exec(ctx, `INSERT INTO conversation_summaries (org_id, device_id, client_id, seq, started_at, duration_s,
+			category, outcome, urgent, turns, misunderstandings, summary)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (device_id, seq) DO NOTHING`,
+			orgID, deviceID, clientID, e.Seq, started, sm.DurationS, sm.Category, sm.Outcome, sm.Urgent, sm.Turns,
+			sm.Misunderstandings, sm.Text); err != nil {
+			return BatchResult{}, err
+		}
+	}
+	// Hoogste aaneengesloten seq: rijen vanaf ack+1 zonder gat hebben seq - rijnummer = ack.
+	if err := tx.QueryRow(ctx, `SELECT coalesce(max(seq), $2) FROM (
+			SELECT seq, seq - row_number() OVER (ORDER BY seq) AS g FROM device_events WHERE device_id = $1 AND seq > $2
+		) s WHERE g = $2`, deviceID, ack).Scan(&ack); err != nil {
+		return BatchResult{}, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE devices SET event_ack_seq = $2, last_seen_at = now(), last_seen_via = $3 WHERE id = $1`,
+		deviceID, ack, via); err != nil {
+		return BatchResult{}, err
+	}
+	return BatchResult{Accepted: len(inserted), Duplicates: n - len(inserted), AckSeq: ack}, nil
+}
