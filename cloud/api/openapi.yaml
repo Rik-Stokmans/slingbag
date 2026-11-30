@@ -2694,6 +2694,26 @@ components:
           additionalProperties: { type: integer }
         by_hour: { type: array, minItems: 24, maxItems: 24, items: { type: integer }, description: Lokale tijd (REPORT_TIMEZONE). }
         by_weekday: { type: array, minItems: 7, maxItems: 7, items: { type: integer }, description: Maandag eerst. }
+        repeated_questions:
+          type: object
+          additionalProperties: { type: integer }
+          description: |
+            Optioneel. Per categorie het aantal gesprekken waarin dezelfde soort vraag (zelfde
+            categorie) die dag al eerder was gesteld. Afgeleid uit de samenvattingen, nooit uit tekst.
+        caretaker_help_by_step:
+          type: array
+          description: Optioneel. Begeleiderhulp per activiteit en stap, uit hulp_begeleider-gebeurtenissen.
+          items:
+            type: object
+            required: [activity, step, count]
+            properties:
+              activity: { type: string, description: Activiteit-id (key) op de Pi. }
+              step: { type: [integer, "null"] }
+              count: { type: integer }
+              by_kind:
+                type: object
+                description: Per soort (aanwijzing, voorgedaan, overgenomen).
+                additionalProperties: { type: integer }
     TrendChange:
       type: object
       required: [current, previous]

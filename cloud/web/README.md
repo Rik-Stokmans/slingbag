@@ -1,24 +1,48 @@
 # Slingbag-web-app
 
-Web-app voor medewerkers van zorgorganisaties: Vite, React, TypeScript en react-router, installeerbaar als PWA. De typen voor de API komen rechtstreeks uit `../api/openapi.yaml`.
+Web-app voor medewerkers van zorgorganisaties: Vite, React, TypeScript en react-router, installeerbaar als PWA. De typen voor de API komen rechtstreeks uit `../api/openapi.yaml`. De app werkt ook op telefoonbreedte en is met toetsenbord en schermlezer te bedienen.
 
 ```sh
 npm install
 npm run dev         # http://localhost:5173, stuurt /v1 door naar de API op localhost:8080
+npm run demo        # zelfde, maar met de nep-API in de browser (geen Go-server nodig)
 npm run typecheck   # TypeScript zonder build
-npm test            # vitest
+npm test            # vitest + Testing Library
 npm run build       # typecheck + productiebuild in dist/ (met service worker)
 npm run gen:api     # src/api/schema.d.ts opnieuw maken na een wijziging in openapi.yaml
 npm run check:api   # controleren of schema.d.ts nog klopt met het contract
 ```
 
+## Echte API of nep-API
+
+| `VITE_API_MODE` | Wat gebeurt er |
+|---|---|
+| leeg (standaard) | De app praat met de Go-API (`VITE_API_BASE`, in dev via de proxy naar `VITE_API_PROXY`, standaard `http://localhost:8080`). Live-updates via de WebSocket `/v1/live/ws`. |
+| `mock` | Een nep-API (MSW) draait in de browser met verzonnen voorbeelddata van een fictieve organisatie. Ook live-updates en twee nagebootste slingbags voor Bluetooth zitten erin. Niets verlaat de browser. De PWA-cache staat in deze modus uit, omdat de service workers van MSW en de PWA niet samen kunnen. |
+
+Inloggen gaat in beide gevallen met de ontwikkel-login (`VITE_AUTH_MODE=dev`): een e-mailadres, een korte organisatienaam en een rol. Inloggen via Entra External ID (`oidc`) is nog niet gebouwd. De sessie staat in `sessionStorage` van het tabblad en verdwijnt bij sluiten of na de vervaltijd van het token.
+
+## Schermen
+
+| Menu | Inhoud |
+|---|---|
+| Organisatie | Naam, locaties, medewerkers met hun rol en uitnodigen (beheerder), AI-instellingen met kosten, auditlog (beheerder). |
+| Sjablonen | Lijst met zoeken en categorie; een sjabloon bewerken (stappen met tekst, korte versie en Engelse tekst), publiceren als nieuwe versie, versies bekijken en als basis gebruiken. |
+| Cliënten | Lijst en nieuwe cliënt; per cliënt activiteiten (met ‘update beschikbaar’ en bijwerken met behoud van aanpassingen, aanpassingen per stap), profielen (spreeksnelheid, antwoord wachttijd, knopuitleg, korte stappen) en spreekpauze, planning, instellingen en gesprekssamenvattingen. |
+| Apparaten | Slingbags met status, koppelcode maken, per apparaat live status, live bediening via de cloud (volume, begeleiderhulp ‘Iets gezegd/Voorgedaan/Overgenomen’, profiel wisselen, starten en stoppen), instellingen versturen, opdrachten en logboek. |
+| Apparaten › Bluetooth | Web Bluetooth (alleen Chrome en Edge op Android en computer; op een iPhone een uitleg over de cloud en de hotspot): eerste installatie met wifi en koppelcode, bediening dichtbij en de brug die het ondertekende instellingenpakket naar de slingbag en het logboek naar de cloud doorgeeft (`docs/protocol.md` 8). |
+| Trends | Per organisatie of per cliënt: kerncijfers, hulpvragen per uur, onderwerpen, uitkomsten, herhaalde vragen, begeleiderhulp per stap, vergeleken met de vorige periode; AI-weekoverzichten per cliënt en een vraagbox. Overal staat dat het signalen zijn, geen diagnoses. |
+
+Wat een medewerker ziet, hangt af van de rol: met ‘alleen lezen’ verdwijnen alle bewerkknoppen, en organisatiebeheer is alleen voor de beheerder. De API controleert dit zelf ook.
+
+## Mappen
+
 | Map | Inhoud |
 |---|---|
-| `src/api` | Getypte API-client (`openapi-fetch`) met token en organisatie in de headers; `schema.d.ts` is gegenereerd. |
-| `src/auth` | Inlogstatus. Nu alleen de ontwikkel-login van de API (`VITE_AUTH_MODE=dev`); inloggen via Entra External ID (`oidc`) is nog niet gebouwd. |
-| `src/layout` | De schil met het hoofdmenu: Organisatie, Sjablonen, Cliënten, Apparaten, Trends. |
-| `src/pages/<domein>` | Eén map per domein; de eigenaar van dat domein bouwt daar zijn pagina's (zie `../README.md`). Nu nog lege pagina's. |
-
-Instellingen: `VITE_API_BASE` (basis-URL van de API in productie, leeg = zelfde domein), `VITE_API_PROXY` (doel van de dev-proxy, standaard `http://localhost:8080`) en `VITE_AUTH_MODE`.
-
-De sessie staat in `sessionStorage` van het tabblad en verdwijnt bij sluiten of na de vervaltijd van het token.
+| `src/api` | Getypte API-client (`openapi-fetch`) met token en organisatie in de headers, laad- en actiehooks, live-bron (WebSocket). `schema.d.ts` is gegenereerd. |
+| `src/auth` | Inlogstatus en rechten per rol. |
+| `src/bluetooth` | Frames knippen en plakken (8.3), verbinding met terugval op 14 bytes (8.4), brug (8.5–8.6), eerste installatie, browsercontrole, nagebootste slingbag. |
+| `src/components` | Gedeelde bouwstenen: formulieren, tabbladen, grafieken (SVG met tabelweergave), sjablooneditor. |
+| `src/layout` | De schil met het hoofdmenu. |
+| `src/mocks` | Nep-API (MSW) met voorbeelddata; gebruikt door de demomodus en de tests. |
+| `src/pages/<domein>` | Eén map per domein (zie `../README.md`). |
