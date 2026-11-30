@@ -628,6 +628,9 @@ export interface paths {
          * Apparaat koppelt zich met de code en zijn publieke sleutel
          * @description Rechtstreeks door de Pi of doorgegeven door de telefoon (bluetooth of hotspot); het bericht
          *     is hetzelfde. `proof` bewijst dat het apparaat de privésleutel heeft (docs/protocol.md).
+         *     Een code die al gebruikt is, is voor de cloud niet meer op te zoeken en geeft dus `404`;
+         *     `409` komt bij een gelijktijdige claim van dezelfde code of als de sleutel bij een actief
+         *     apparaat hoort.
          */
         post: operations["claimPairingCode"];
         delete?: never;
@@ -813,7 +816,11 @@ export interface paths {
         /** Uitgegeven instellingenpakketten */
         get: operations["listDeviceSettings"];
         put?: never;
-        /** Nieuw pakket maken uit de huidige gegevens van de cliënt */
+        /**
+         * Nieuw pakket maken uit de huidige gegevens van de cliënt
+         * @description Er komt alleen een nieuwe versie als de inhoud verschilt van het nieuwste pakket. Bij een
+         *     ongeldige payload (zie settings-preview) geeft de API 422 met `details.errors`.
+         */
         post: operations["publishDeviceSettings"];
         delete?: never;
         options?: never;
@@ -4005,7 +4012,10 @@ export interface operations {
                 /** @description Versie die het apparaat al heeft; geen nieuwer pakket = 204. */
                 known_version?: number;
             };
-            header?: never;
+            header?: {
+                /** @description ETag van het pakket dat het apparaat al heeft (`"v42"`); geen nieuwer pakket = 304. */
+                "If-None-Match"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4014,6 +4024,8 @@ export interface operations {
             /** @description Pakket, byte voor byte zoals ondertekend opgeslagen. */
             200: {
                 headers: {
+                    /** @description Versie van het pakket, bijvoorbeeld "v42". */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4022,6 +4034,13 @@ export interface operations {
             };
             /** @description Er is geen nieuwer pakket. */
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Er is geen nieuwer pakket (bij If-None-Match). */
+            304: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4154,6 +4173,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Niets veranderd; het nieuwste bestaande pakket. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsPackageSummary"];
+                };
+            };
             /** @description Ondertekend en klaar om op te halen. */
             201: {
                 headers: {
@@ -4164,6 +4192,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["Validation"];
         };
     };
@@ -4378,6 +4407,8 @@ export interface operations {
             query?: {
                 /** @description Alleen dit apparaat volgen. */
                 device_id?: string;
+                /** @description Kiest de organisatie (zoals X-Org-Id, die een browser hier niet kan meesturen). */
+                org_id?: string;
             };
             header?: never;
             path?: never;
@@ -4452,6 +4483,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["Validation"];
         };
     };
