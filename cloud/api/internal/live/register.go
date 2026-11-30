@@ -14,6 +14,7 @@ import (
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/auth"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/db"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/httpx"
+	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/signing"
 )
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -27,8 +28,10 @@ func Register(mux *http.ServeMux, d *app.Deps) {
 	mux.Handle("GET /v1/devices/{deviceId}/commands", d.Staff(a.listCommands))
 	mux.Handle("POST /v1/devices/{deviceId}/commands", d.Writer(a.sendCommand))
 	mux.Handle("GET /v1/devices/{deviceId}/status", d.Staff(a.getStatus))
-	mux.Handle("POST /v1/relay/devices/{deviceId}/status", d.Staff(a.relayStatus))
-	mux.Handle("POST /v1/relay/devices/{deviceId}/command-acks", d.Staff(a.relayAck))
+	// Doorgeven via bluetooth mag alleen een admin of begeleider; het rapport zelf moet door
+	// het apparaat ondertekend zijn.
+	mux.Handle("POST /v1/relay/devices/{deviceId}/status", d.Writer(a.relayStatus))
+	mux.Handle("POST /v1/relay/devices/{deviceId}/command-acks", d.Writer(a.relayAck))
 }
 
 type api struct {
@@ -79,6 +82,12 @@ func (a *api) sendCommand(w http.ResponseWriter, r *http.Request) error {
 		return a.staffTx(r, func(tx pgx.Tx) error {
 			if err := fn(tx); err != nil {
 				return err
+			}
+			if req.Command == "volume" {
+				// Ook bij de cliënt bewaren, zodat het volgende pakket dit volume houdt.
+				if err := storeClientVolume(r.Context(), tx, deviceID, args); err != nil {
+					return err
+				}
 			}
 			return audit(r, tx, id, "device.command", deviceID, map[string]any{"command": req.Command})
 		})
@@ -204,17 +213,22 @@ func (a *api) relayStatus(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	s, err := ParseStatus(data)
-	if err != nil {
-		return httpx.Validation(map[string]string{"status": err.Error()})
-	}
+	raw := signing.UnwrapReport(data)
 	err = a.staffTx(r, func(tx pgx.Tx) error {
-		if err := deviceExists(r, tx, deviceID); err != nil {
-			return err
+		rep, err := verifyReport(r.Context(), tx, deviceID, raw, signing.ReportStatus)
+		if err != nil {
+			return reportError(err)
 		}
-		err := storeStatus(r.Context(), tx, deviceID, s, "relay")
-		if errors.Is(err, pgx.ErrNoRows) {
+		s, ts, err := statusFromReport(rep)
+		if err != nil {
+			return httpx.Validation(map[string]string{"status": err.Error()})
+		}
+		err = storeStatus(r.Context(), tx, deviceID, s, "relay", ts)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
 			return httpx.Conflict("Dit apparaat is ontkoppeld.")
+		case errors.Is(err, errStaleStatus):
+			return httpx.Conflict("Er is al een nieuwere status van dit apparaat; deze is niet bewaard.")
 		}
 		return err
 	})
@@ -235,20 +249,24 @@ func (a *api) relayAck(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var ack CommandAck
-	if err := httpx.DecodeJSON(w, r, &ack); err != nil {
+	data, err := readBody(w, r, maxMessage)
+	if err != nil {
 		return err
 	}
-	if fields := ack.Validate(); len(fields) > 0 {
-		return httpx.Validation(fields)
-	}
+	raw := signing.UnwrapReport(data)
 	var changed bool
+	var ack CommandAck
 	err = a.staffTx(r, func(tx pgx.Tx) error {
-		if err := deviceExists(r, tx, deviceID); err != nil {
-			return err
+		rep, err := verifyReport(r.Context(), tx, deviceID, raw, signing.ReportCommandAck)
+		if err != nil {
+			return reportError(err)
+		}
+		var fields map[string]string
+		if ack, fields = ackFromReport(rep); len(fields) > 0 {
+			return httpx.Validation(fields)
 		}
 		var x int
-		err := tx.QueryRow(r.Context(), `SELECT 1 FROM device_commands WHERE id = $1 AND device_id = $2`, ack.CmdID, deviceID).Scan(&x)
+		err = tx.QueryRow(r.Context(), `SELECT 1 FROM device_commands WHERE id = $1 AND device_id = $2`, ack.CmdID, deviceID).Scan(&x)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.NotFound("Deze opdracht bestaat niet.")
 		}
@@ -270,6 +288,19 @@ func (a *api) relayAck(w http.ResponseWriter, r *http.Request) error {
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// reportError zet een fout van verifyReport om in een antwoord voor de telefoon.
+func reportError(err error) error {
+	switch {
+	case errors.Is(err, errReportDevice):
+		return errNotFound
+	case errors.Is(err, errReportRevoked):
+		return httpx.Conflict("Dit apparaat is ontkoppeld.")
+	case errors.Is(err, errReportInvalid):
+		return httpx.BadRequest("Dit rapport moet door de slingbag ondertekend zijn (domein slingbag/device-report/v1) en de handtekening moet kloppen.")
+	}
+	return err
 }
 
 // audit schrijft een regel in het auditlog (alleen id's en de soort opdracht, geen inhoud).

@@ -87,8 +87,14 @@ func ParseStatus(raw []byte) (DeviceStatus, error) {
 	return s, s.Validate()
 }
 
-// storeStatus bewaart de status bij het apparaat en werkt "laatst gezien" bij.
-func storeStatus(ctx context.Context, tx pgx.Tx, deviceID string, s DeviceStatus, via string) error {
+// errStaleStatus: het rapport is ouder dan de laatst bewaarde status (bijvoorbeeld een oude,
+// opnieuw afgespeelde status via de telefoon).
+var errStaleStatus = errors.New("live: verouderde status")
+
+// storeStatus bewaart de status uit een ondertekend rapport (met tijdstip reportTS) bij het
+// apparaat en werkt "laatst gezien" bij. pgx.ErrNoRows als het apparaat ontkoppeld is,
+// errStaleStatus als er al een nieuwere status is.
+func storeStatus(ctx context.Context, tx pgx.Tx, deviceID string, s DeviceStatus, via string, reportTS time.Time) error {
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return err
@@ -98,15 +104,23 @@ func storeStatus(ctx context.Context, tx pgx.Tx, deviceID string, s DeviceStatus
 		software = &s.Software
 	}
 	tag, err := tx.Exec(ctx, `UPDATE devices SET last_status = $2, last_seen_at = now(), last_seen_via = $3,
-		software_version = coalesce($4, software_version) WHERE id = $1 AND revoked_at IS NULL`,
-		deviceID, raw, via, software)
+		software_version = coalesce($4, software_version), last_status_report_at = $5
+		WHERE id = $1 AND revoked_at IS NULL AND (last_status_report_at IS NULL OR last_status_report_at <= $5)`,
+		deviceID, raw, via, software, reportTS)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
+	if tag.RowsAffected() == 1 {
+		return nil
+	}
+	var revoked bool
+	if err := tx.QueryRow(ctx, `SELECT revoked_at IS NOT NULL FROM devices WHERE id = $1`, deviceID).Scan(&revoked); err != nil {
+		return err
+	}
+	if revoked {
 		return pgx.ErrNoRows
 	}
-	return nil
+	return errStaleStatus
 }
 
 // touchDevice werkt alleen "laatst gezien" bij.

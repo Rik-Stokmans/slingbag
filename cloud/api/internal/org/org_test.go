@@ -103,6 +103,21 @@ func TestStaffInvitationsAndRoles(t *testing.T) {
 	e.Do("POST", "/v1/staff", admin, map[string]any{"email": "dirk@example.org", "role": "begeleider"}).Expect(t, 201)
 	unverified := e.OIDCToken("oidc-sub-dirk", "dirk@example.org", func(c jwt.MapClaims) { c["email_verified"] = false })
 	e.Do("GET", "/v1/auth/me", unverified, nil).Expect(t, 403)
+	// Zonder claim email_verified ook niet (de claim moet uitdrukkelijk true zijn).
+	missing := e.OIDCToken("oidc-sub-dirk", "dirk@example.org", func(c jwt.MapClaims) { delete(c, "email_verified") })
+	e.Do("GET", "/v1/auth/me", missing, nil).Expect(t, 403)
+	// De lijst "emails" telt nooit, ook niet met email_verified=true.
+	viaList := e.OIDCToken("oidc-sub-dirk", "", func(c jwt.MapClaims) {
+		delete(c, "email")
+		c["emails"] = []string{"dirk@example.org"}
+	})
+	e.Do("GET", "/v1/auth/me", viaList, nil).Expect(t, 403)
+	// Een issuer in OIDC_TRUST_EMAIL_ISSUERS: dan geldt het e-mailadres zonder claim.
+	e.OIDC.TrustEmailIssuers = []string{orgtest.Issuer}
+	if me := e.Do("GET", "/v1/auth/me", missing, nil).Expect(t, 200).Map(t); me["role"] != "begeleider" {
+		t.Fatalf("vertrouwde issuer: %v", me)
+	}
+	e.OIDC.TrustEmailIssuers = nil
 
 	// Rol wijzigen werkt meteen, ook voor een al uitgegeven token.
 	e.Do("PATCH", "/v1/staff/"+coach.Identity.UserID, admin, map[string]any{"role": "alleen_lezen"}).Expect(t, 200)

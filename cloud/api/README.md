@@ -13,15 +13,16 @@ Het contract staat in [`openapi.yaml`](openapi.yaml) (OpenAPI 3.1) en is leidend
 | `internal/platform/*` | Werkt en is getest: config, database met RLS-scope, migraties, auth (OIDC en ontwikkel-login), HTTP-hulpmiddelen, testdatabase. |
 | `internal/signing` | Werkt en is getest tegen de testvectoren: canonieke JSON en alle ondertekende berichten van het protocol. |
 | `migrations/0001_schema.sql` | Volledig schema voor alle domeinen, met RLS op elke tabel van een organisatie. `0009_trends_planner.sql` voegt een functie toe waarmee de planner van de weekoverzichten de actieve organisaties vindt. |
+| `migrations/0002_beveiliging_transcripten.sql` | Na de beveiligingsreview: mislukte pogingen per koppelcode (na 5 verbrand), tijdstip van de laatste ondertekende status, `zdr_only` instelbaar, en opt-in transcripties (`clients.transcripten_delen`, `organisations.transcript_bewaartermijn_dagen`, tabel `conversation_transcripts` met een strenger RLS-beleid en een opruimfunctie). |
 | `migrations/0020_org_sjablonen_clienten.sql` | Concepten van sjablonen, spreekpauze per profiel en het koppelen van uitnodigingen bij de eerste login. |
 | `internal/org` | Werkt en is getest: organisatie, locaties, medewerkers met uitnodigingen en rollen, auditlog (zie [`internal/org/README.md`](internal/org/README.md)). |
 | `internal/templates` | Werkt en is getest: sjablonen, concepten en onveranderlijke versies. |
 | `internal/clients` | Werkt en is getest: cliënten, activiteiten vastgepind op een sjabloonversie met aanpassingen en bijwerken (samenvoegen per stap), profielen, planning; lezen komt in het auditlog. |
 | `internal/devices` | Werkt en is getest: koppelcodes, koppelen, challenge-response met apparaattokens, apparaatbeheer en ontkoppelen. |
-| `internal/sync` | Werkt en is getest: instellingenpakketten bouwen, valideren en ondertekenen (gelijk aan de testvector), ophalen met versie of ETag, bevestigen, gebeurtenissen en gesprekssamenvattingen, relay via de telefoon. |
-| `internal/live` | Werkt en is getest: WebSockets voor apparaten en medewerkers, live-opdrachten met ondertekende tokens, status, LISTEN/NOTIFY tussen instanties. |
-| `internal/ai` | Werkt en is getest (tegen een nep-OpenRouter): AI-gateway voor de hulpknop (gesprek als stream, transcriptie, spraak, geheugen, vulzinnen), modellen per organisatie, kosten per aanroep, limiet per apparaat. |
-| `internal/trends` | Werkt en is getest (met een nep-model): aggregaten per cliënt en organisatie, AI-weekoverzicht met controle van elke uitspraak, planner, vraagbox met vijf vaste querytools. |
+| `internal/sync` | Werkt en is getest: instellingenpakketten bouwen, valideren en ondertekenen (gelijk aan de testvector), ophalen met versie of ETag, bevestigen met een door het apparaat ondertekend rapport, gebeurtenissen en gesprekssamenvattingen, relay via de telefoon (alleen admin en begeleider), opt-in transcripties met bewaartermijn en auditregel bij elk lezen. |
+| `internal/live` | Werkt en is getest: WebSockets voor apparaten en medewerkers, live-opdrachten met ondertekende tokens, status en bevestigingen alleen als ondertekend apparaatrapport, volume-opdracht ook bij de cliënt bewaard, LISTEN/NOTIFY tussen instanties. |
+| `internal/ai` | Werkt en is getest (tegen een nep-OpenRouter): AI-gateway voor de hulpknop (gesprek als stream, transcriptie, spraak, geheugen, vulzinnen), modellen per organisatie, `zdr_only` per organisatie, kosten per aanroep, maandbudget (de hulpknop gaat altijd door), limiet per apparaat. |
+| `internal/trends` | Werkt en is getest (met een nep-model): aggregaten per cliënt en organisatie, AI-weekoverzicht met controle van elke uitspraak, planner, vraagbox met vijf vaste querytools, teksten van het apparaat alleen afgebakend in prompts, stopt bij een bereikt maandbudget. Ziet nooit transcripties. |
 
 ## Mappen
 
@@ -83,6 +84,7 @@ Dit maakt zo nodig de organisatie, de medewerker en het lidmaatschap aan en geef
 | `CORS_ORIGINS` | leeg | Kommagescheiden origins van de web-app (alleen nodig als die op een ander domein staat). |
 | `OIDC_ISSUER`, `OIDC_AUDIENCE` | leeg | Entra External ID; verplicht in prod. |
 | `OIDC_JWKS_URL` | `<issuer>/discovery/v2.0/keys` | Sleutels van de OIDC-aanbieder. |
+| `OIDC_TRUST_EMAIL_ISSUERS` | leeg | Kommagescheiden issuers waarvan het e-mailadres ook zonder `email_verified: true` als geverifieerd geldt (bijvoorbeeld Entra External ID, dat het adres bij aanmelden controleert). Anders koppelt een login alleen een uitnodiging bij `email_verified: true`. |
 | `DEV_TOKEN_SECRET` | willekeurig | Geheim voor ontwikkeltokens; verboden in prod. |
 | `CLOUD_SIGNING_KEY`, `CLOUD_SIGNING_KEY_ID` | tijdelijk in dev | Ed25519-seed (32 bytes, base64url of hex) en id; verplicht in prod. |
 | `CLOUD_PUBLIC_KEYS` | leeg | Oudere publieke sleutels die nog gelden: `id=base64url,…`. |
@@ -92,8 +94,10 @@ Dit maakt zo nodig de organisatie, de medewerker en het lidmaatschap aan en geef
 | `DEVICE_TOKEN_TTL`, `COMMAND_TOKEN_TTL`, `PAIRING_CODE_TTL` | `15m`, `60s`, `15m` | Geldigheid van apparaattokens, opdrachten en koppelcodes. |
 | `API_PUBLIC_URL` | leeg | Adres van de API zoals een slingbag het gebruikt (`api_base` bij het koppelen); leeg = afgeleid van het verzoek. |
 | `TRUST_PROXY_HEADERS` | leeg | `1` achter een proxy (zoals Azure Container Apps): dan gelden `X-Forwarded-For` en `X-Forwarded-Proto` voor de pogingenlimiet en `api_base`. |
+| `TRUSTED_PROXY_HOPS` | `1` | Aantal vertrouwde proxy's vóór de API. Het IP-adres van de aanvrager is de zoveelste waarde van rechts in `X-Forwarded-For`; wat de aanvrager zelf links toevoegt, telt niet. |
 | `REPORT_TIMEZONE` | `Europe/Amsterdam` | Tijdzone voor dagen, uren en weken in trends en kostenoverzichten. |
 | `AI_DEVICE_RATE_PER_MIN`, `AI_DEVICE_BURST` | `60`, `20` | Limiet op AI-verzoeken per apparaat (per API-instantie). |
+| `USD_EUR_RATE` | `0.92` | Koers van dollar naar euro voor het AI-maandbudget (OpenRouter rekent in dollars). Is het budget van een organisatie bereikt, dan stoppen alleen de vraagbox en de weekoverzichten (402); de hulpknop gaat door met de header `X-Slingbag-Budget: overschreden`. |
 | `AI_FILLER_DELAY_MS` | `1200` | Na zoveel ms zonder antwoord speelt de Pi een vulzin. |
 | `TRENDS_MAX_TOOL_STEPS` | `6` | Harde grens op modelaanroepen per vraag in de vraagbox (hooguit 10). |
 | `TRENDS_QUESTIONS_PER_HOUR` | `30` | Vragen per medewerker per uur. |

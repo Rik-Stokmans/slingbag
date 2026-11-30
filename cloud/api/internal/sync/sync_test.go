@@ -154,12 +154,20 @@ func TestDeviceFetchAndAck(t *testing.T) {
 		t.Fatalf("%d pakketten, verwacht 2", count)
 	}
 
-	// Bevestigen.
-	env.Do(t, "POST", "/v1/device/settings/ack", dev.Token, map[string]any{"version": 2, "result": "toegepast"}).Expect(t, http.StatusNoContent)
-	env.Do(t, "POST", "/v1/device/settings/ack", dev.Token, map[string]any{"version": 99, "result": "toegepast"}).Expect(t, http.StatusNotFound)
-	env.Do(t, "POST", "/v1/device/settings/ack", dev.Token, map[string]any{"version": 1, "result": "misschien"}).Expect(t, http.StatusUnprocessableEntity)
-	env.Do(t, "POST", "/v1/device/settings/ack", dev.Token, map[string]any{"version": 1, "result": "geweigerd",
-		"errors": []string{"Volume moet een geheel getal zijn."}}).Expect(t, http.StatusNoContent)
+	// Bevestigen: alleen als door het apparaat ondertekend rapport settings_result.
+	ack := func(body map[string]any) []byte { return dev.Report(t, signing.ReportSettingsResult, body) }
+	env.Do(t, "POST", "/v1/device/settings/ack", dev.Token, map[string]any{"version": 2, "result": "toegepast"}).Expect(t, http.StatusBadRequest)
+	env.Do(t, "POST", "/v1/device/settings/ack", dev.Token, dev.Report(t, signing.ReportStatus, map[string]any{"version": 2, "result": "toegepast"})).
+		Expect(t, http.StatusBadRequest)
+	otherKey := dev
+	otherKey.Key = devicestest.NewDeviceKey(t)
+	env.Do(t, "POST", "/v1/device/settings/ack", dev.Token, otherKey.Report(t, signing.ReportSettingsResult, map[string]any{"version": 2, "result": "toegepast"})).
+		Expect(t, http.StatusBadRequest)
+	env.Do(t, "POST", "/v1/device/settings/ack", dev.Token, ack(map[string]any{"version": 2, "result": "toegepast"})).Expect(t, http.StatusNoContent)
+	env.Do(t, "POST", "/v1/device/settings/ack", dev.Token, ack(map[string]any{"version": 99, "result": "toegepast"})).Expect(t, http.StatusNotFound)
+	env.Do(t, "POST", "/v1/device/settings/ack", dev.Token, ack(map[string]any{"version": 1, "result": "misschien"})).Expect(t, http.StatusUnprocessableEntity)
+	env.Do(t, "POST", "/v1/device/settings/ack", dev.Token, ack(map[string]any{"version": 1, "result": "geweigerd",
+		"errors": []string{"Volume moet een geheel getal zijn."}})).Expect(t, http.StatusNoContent)
 	var applied int64
 	_ = env.DB.Admin.QueryRow(ctx, `SELECT applied_version FROM devices WHERE id = $1`, dev.ID).Scan(&applied)
 	if applied != 2 {
@@ -177,8 +185,15 @@ func TestDeviceFetchAndAck(t *testing.T) {
 	if !bytes.Equal(latest.Body, r.Body) {
 		t.Fatal("settings/latest geeft niet het pakket van het apparaat")
 	}
-	env.Do(t, "POST", "/v1/relay/devices/"+dev.ID+"/settings-ack", env.Token(t, org, "begeleider"),
-		map[string]any{"version": 2, "result": "toegepast"}).Expect(t, http.StatusNoContent)
+	relayAck := "/v1/relay/devices/" + dev.ID + "/settings-ack"
+	env.Do(t, "POST", relayAck, env.Token(t, org, "begeleider"), map[string]any{"version": 2, "result": "toegepast"}).Expect(t, http.StatusBadRequest)
+	tampered := bytes.Replace(ack(map[string]any{"version": 2, "result": "geweigerd"}), []byte(`"geweigerd"`), []byte(`"toegepast"`), 1)
+	env.Do(t, "POST", relayAck, env.Token(t, org, "begeleider"), tampered).Expect(t, http.StatusBadRequest)
+	env.Do(t, "POST", relayAck, env.Token(t, org, "alleen_lezen"), ack(map[string]any{"version": 2, "result": "toegepast"})).Expect(t, http.StatusForbidden)
+	env.Do(t, "POST", relayAck, env.Token(t, org, "begeleider"), ack(map[string]any{"version": 2, "result": "toegepast"})).Expect(t, http.StatusNoContent)
+	// Ook in een envelop, zoals de telefoon de bluetooth-notify doorstuurt.
+	env.Do(t, "POST", relayAck, env.Token(t, org, "begeleider"), map[string]any{"t": "settings_result",
+		"report": json.RawMessage(ack(map[string]any{"version": 2, "result": "toegepast"}))}).Expect(t, http.StatusNoContent)
 
 	// Publiceren zonder wijziging: 200 met de bestaande versie; met wijziging 201.
 	var sum sync.Summary
@@ -332,7 +347,9 @@ func TestEventsIdempotent(t *testing.T) {
 	if res.AckSeq != 3 || res.Accepted != 1 {
 		t.Fatalf("met gat: %+v", res)
 	}
-	env.Do(t, "POST", "/v1/device/events", dev.Token, eventBatch(dev.ID, ev(4, "stap"), ev(4, "stap"))).Expect(t, http.StatusOK).JSON(t, &res)
+	// Een batch met twee keer dezelfde seq wordt helemaal geweigerd (422), zonder iets op te slaan.
+	env.Do(t, "POST", "/v1/device/events", dev.Token, eventBatch(dev.ID, ev(4, "stap"), ev(4, "pauze"))).Expect(t, http.StatusUnprocessableEntity)
+	env.Do(t, "POST", "/v1/device/events", dev.Token, eventBatch(dev.ID, ev(4, "stap"), ev(5, "stap"))).Expect(t, http.StatusOK).JSON(t, &res)
 	if res != (sync.BatchResult{Accepted: 1, Duplicates: 1, AckSeq: 5}) {
 		t.Fatalf("gat gevuld: %+v", res)
 	}
@@ -469,7 +486,10 @@ func TestRelayEvents(t *testing.T) {
 
 	// Relaytoken voor het logboek.
 	var tok signing.RelayToken
-	r := env.Do(t, "POST", "/v1/devices/"+dev.ID+"/relay-token", env.Token(t, org, "alleen_lezen"), nil).Expect(t, http.StatusCreated)
+	// Alleen admin en begeleider mogen via bluetooth doorgeven of het logboek uitlezen.
+	env.Do(t, "POST", "/v1/devices/"+dev.ID+"/relay-token", env.Token(t, org, "alleen_lezen"), nil).Expect(t, http.StatusForbidden)
+	env.Do(t, "POST", "/v1/relay/devices/"+dev.ID+"/events", env.Token(t, org, "alleen_lezen"), signed).Expect(t, http.StatusForbidden)
+	r := env.Do(t, "POST", "/v1/devices/"+dev.ID+"/relay-token", env.Token(t, org, "begeleider"), nil).Expect(t, http.StatusCreated)
 	r.JSON(t, &tok)
 	if _, err := signing.VerifyRelayToken(env.Deps.Keys, r.Body, dev.ID, "log", time.Now()); err != nil {
 		t.Fatalf("relaytoken: %v", err)

@@ -43,6 +43,7 @@ func For(d *app.Deps) *Service {
 
 // Release vergeet de service van d (voor tests).
 func Release(d *app.Deps) {
+	stopPurge(d)
 	servicesMu.Lock()
 	defer servicesMu.Unlock()
 	if current == services[d] {

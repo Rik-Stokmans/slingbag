@@ -42,6 +42,14 @@ func (s *Service) RunScheduled(ctx context.Context, now time.Time) (int, error) 
 			return made, ctx.Err()
 		}
 		scope := systemScope(org)
+		// Maandbudget op: geen automatische weekoverzichten voor deze organisatie (de beheerder
+		// ziet de waarschuwing in de web-app). De hulpknop gaat gewoon door.
+		if st, err := s.budgetStatus(ctx, scope); err != nil {
+			return made, err
+		} else if st.Exceeded {
+			s.Log.Warn("AI-budget bereikt; geen automatische weekoverzichten", "org_id", org)
+			continue
+		}
 		type job struct{ digest, client string }
 		var jobs []job
 		err := db.WithOrgTx(ctx, s.DB, scope, func(tx pgx.Tx) error {

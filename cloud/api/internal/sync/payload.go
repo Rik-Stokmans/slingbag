@@ -89,10 +89,11 @@ func BuildPayload(ctx context.Context, tx pgx.Tx, clientID string) (Payload, []s
 		displayName                                  string
 		activeProfile                                *string
 		timing, helpProfile, caretaker, helpSettings []byte
+		transcripts                                  bool
 	)
 	err := tx.QueryRow(ctx, `SELECT display_name, language, volume, led_mode, timing, help_profile, caretaker,
-		help_settings, active_profile_id::text FROM clients WHERE id = $1`, clientID).
-		Scan(&displayName, &p.Taal, &p.Volume, &p.Lampje, &timing, &helpProfile, &caretaker, &helpSettings, &activeProfile)
+		help_settings, active_profile_id::text, transcripten_delen FROM clients WHERE id = $1`, clientID).
+		Scan(&displayName, &p.Taal, &p.Volume, &p.Lampje, &timing, &helpProfile, &caretaker, &helpSettings, &activeProfile, &transcripts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, nil, ErrClientNotFound
 	}
@@ -205,6 +206,9 @@ func BuildPayload(ctx context.Context, tx pgx.Tx, clientID string) (Payload, []s
 		return p, nil, fmt.Errorf("hulpknop: %w", err)
 	}
 	p.Hulpknop = buildHelp(displayName, hp, ct, hs)
+	// Altijd meesturen, ook als het uit staat: de Pi vervangt alleen meegestuurde subsleutels van
+	// hulpknop, dus zonder deze sleutel zou een eerder "aan" blijven staan.
+	p.Hulpknop["transcripten_delen"] = transcripts
 
 	return p, ValidatePayload(p), nil
 }

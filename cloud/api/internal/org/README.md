@@ -21,14 +21,14 @@ Een admin nodigt een medewerker uit met een e-mailadres en een rol (`POST /v1/st
 
 Zolang niemand met dat e-mailadres heeft ingelogd, staat de medewerker in de lijst met `invited: true`.
 
-Bij elke login met OIDC (Entra External ID) roept de API eerst de databasefunctie `slingbag_claim_invitations(issuer, subject, e-mail)` aan (migratie `0020`). Die werkt alleen met een e-mailadres dat de aanbieder als geverifieerd meldt (`email_verified` is niet `false`):
+Bij elke login met OIDC (Entra External ID) roept de API eerst de databasefunctie `slingbag_claim_invitations(issuer, subject, e-mail)` aan (migratie `0020`). Dat gebeurt alleen met een e-mailadres dat zeker geverifieerd is: het token heeft `email_verified` uitdrukkelijk op `true`, of de issuer staat in `OIDC_TRUST_EMAIL_ISSUERS`. Alleen de claim `email` telt; de lijst `emails` wordt nooit gebruikt.
 
 - Bestaat de OIDC-identiteit nog niet, dan wordt de uitnodiging de echte medewerker: issuer en subject worden ingevuld en het lidmaatschap blijft gewoon staan.
 - Bestaat de identiteit al (bijvoorbeeld als lid van een andere organisatie), dan verhuizen de lidmaatschappen van de uitnodiging naar die medewerker en verdwijnt de uitnodigingsrij.
 
 Per organisatie komt er een auditregel `staff.invitation_accepted`. Met de ontwikkel-login gebeurt hetzelfde, met het e-mailadres als subject.
 
-De keuze voor koppelen op e-mailadres hangt af van de aanbieder: bij Entra External ID is het e-mailadres van lokale accounts geverifieerd. Als we later een aanbieder gebruiken die dat niet garandeert, moet de API `email_verified` verplicht maken.
+De keuze voor koppelen op e-mailadres hangt af van de aanbieder. Stuurt de aanbieder geen `email_verified` mee maar controleert hij het adres wel bij het aanmelden (zoals Entra External ID bij lokale accounts), zet dan de issuer in `OIDC_TRUST_EMAIL_ISSUERS`. Zonder die instelling en zonder `email_verified: true` blijft de uitnodiging openstaan en krijgt de medewerker `403`.
 
 ## De laatste beheerder
 

@@ -42,10 +42,16 @@ func Register(mux *http.ServeMux, d *app.Deps) {
 	mux.Handle("GET /v1/devices/{deviceId}/settings/latest", d.Staff(s.latest))
 	mux.Handle("GET /v1/devices/{deviceId}/events", d.Staff(s.listEvents))
 	mux.Handle("GET /v1/clients/{clientId}/conversations", d.Staff(s.listConversations))
-	mux.Handle("POST /v1/devices/{deviceId}/relay-token", d.Staff(s.relayToken))
-	// Relay via de telefoon
-	mux.Handle("POST /v1/relay/devices/{deviceId}/events", d.Staff(s.relayEvents))
-	mux.Handle("POST /v1/relay/devices/{deviceId}/settings-ack", d.Staff(s.relayAck))
+	// Relay via de telefoon: alleen admin en begeleider mogen iets via bluetooth doorgeven of
+	// het logboek uitlezen (relaytoken).
+	mux.Handle("POST /v1/devices/{deviceId}/relay-token", d.Writer(s.relayToken))
+	mux.Handle("POST /v1/relay/devices/{deviceId}/events", d.Writer(s.relayEvents))
+	mux.Handle("POST /v1/relay/devices/{deviceId}/settings-ack", d.Writer(s.relayAck))
+	// Opt-in transcripties
+	mux.Handle("PUT /v1/device/conversations/{conversationId}/transcript", d.Device(s.uploadTranscript))
+	mux.Handle("GET /v1/clients/{clientId}/transcripts", d.Writer(s.listTranscripts))
+	mux.Handle("GET /v1/transcripts/{transcriptId}", d.Writer(s.getTranscript))
+	s.startPurge(d)
 }
 
 var (
@@ -237,16 +243,26 @@ func storeAck(r *http.Request, tx pgx.Tx, deviceID string, a SettingsAck, via st
 	return nil
 }
 
+// deviceAck is POST /v1/device/settings/ack: een door het apparaat ondertekend rapport
+// settings_result (docs/protocol.md 7.4), ook als het rechtstreeks komt.
 func (s *Service) deviceAck(w http.ResponseWriter, r *http.Request) error {
-	var a SettingsAck
-	if err := httpx.DecodeJSON(w, r, &a); err != nil {
-		return err
-	}
-	if err := a.validate(); err != nil {
+	raw, err := readReport(w, r)
+	if err != nil {
 		return err
 	}
 	id := auth.MustFromContext(r.Context())
-	if err := s.tx(r, func(tx pgx.Tx) error { return storeAck(r, tx, id.DeviceID, a, "direct") }); err != nil {
+	err = s.tx(r, func(tx pgx.Tx) error {
+		rep, err := verifyReport(r, tx, id.DeviceID, raw, signing.ReportSettingsResult, httpx.Forbidden("Dit apparaat is ontkoppeld."))
+		if err != nil {
+			return err
+		}
+		a, err := ackFromReport(rep)
+		if err != nil {
+			return err
+		}
+		return storeAck(r, tx, id.DeviceID, a, "direct")
+	})
+	if err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -366,15 +382,17 @@ func (s *Service) relayAck(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var a SettingsAck
-	if err := httpx.DecodeJSON(w, r, &a); err != nil {
-		return err
-	}
-	if err := a.validate(); err != nil {
+	raw, err := readReport(w, r)
+	if err != nil {
 		return err
 	}
 	err = s.tx(r, func(tx pgx.Tx) error {
-		if _, _, err := devicePublicKey(r, tx, deviceID); err != nil {
+		rep, err := verifyReport(r, tx, deviceID, raw, signing.ReportSettingsResult, httpx.Conflict("Dit apparaat is ontkoppeld."))
+		if err != nil {
+			return err
+		}
+		a, err := ackFromReport(rep)
+		if err != nil {
 			return err
 		}
 		return storeAck(r, tx, deviceID, a, "relay")

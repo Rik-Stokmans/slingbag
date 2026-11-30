@@ -17,6 +17,7 @@ import (
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/org"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/org/req"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/app"
+	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/auth"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/db"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/httpx"
 )
@@ -36,10 +37,13 @@ type Client struct {
 	HelpProfile     json.RawMessage `json:"help_profile"`
 	Caretaker       json.RawMessage `json:"caretaker"`
 	HelpSettings    json.RawMessage `json:"help_settings"`
-	Devices         []string        `json:"devices"`
-	CreatedAt       time.Time       `json:"created_at"`
-	UpdatedAt       time.Time       `json:"updated_at"`
-	ArchivedAt      *time.Time      `json:"archived_at"`
+	// TranscriptenDelen: de slingbag mag transcripties van hulpknopgesprekken naar de cloud
+	// sturen (standaard uit; alleen een admin kan het aanzetten, met een auditregel).
+	TranscriptenDelen bool       `json:"transcripten_delen"`
+	Devices           []string   `json:"devices"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+	ArchivedAt        *time.Time `json:"archived_at"`
 }
 
 const (
@@ -78,14 +82,14 @@ func notifyChange(ctx context.Context, orgID, clientID string) {
 // --- lezen ---------------------------------------------------------------------------------------
 
 const clientColumns = `c.id::text, c.code, c.display_name, c.location_id::text, c.language, c.active_profile_id::text,
-	c.volume, c.led_mode, c.timing, c.help_profile, c.caretaker, c.help_settings,
+	c.volume, c.led_mode, c.timing, c.help_profile, c.caretaker, c.help_settings, c.transcripten_delen,
 	coalesce((SELECT array_agg(d.id::text ORDER BY d.paired_at) FROM devices d WHERE d.client_id = c.id AND d.revoked_at IS NULL), '{}'),
 	c.created_at, c.updated_at, c.archived_at`
 
 func scanClient(row pgx.Row) (Client, error) {
 	var c Client
 	err := row.Scan(&c.ID, &c.Code, &c.DisplayName, &c.LocationID, &c.Language, &c.ActiveProfileID,
-		&c.Volume, &c.LedMode, &c.Timing, &c.HelpProfile, &c.Caretaker, &c.HelpSettings,
+		&c.Volume, &c.LedMode, &c.Timing, &c.HelpProfile, &c.Caretaker, &c.HelpSettings, &c.TranscriptenDelen,
 		&c.Devices, &c.CreatedAt, &c.UpdatedAt, &c.ArchivedAt)
 	return c, err
 }
@@ -303,9 +307,16 @@ func updateClient(d *app.Deps) httpx.HandlerFunc {
 			HelpProfile     req.Optional[HelpProfile]  `json:"help_profile"`
 			Caretaker       req.Optional[Caretaker]    `json:"caretaker"`
 			HelpSettings    req.Optional[HelpSettings] `json:"help_settings"`
+			// Alleen een admin mag dit wijzigen (opt-in transcripties).
+			TranscriptenDelen *bool `json:"transcripten_delen"`
 		}
 		if err := httpx.DecodeJSON(w, r, &in); err != nil {
 			return err
+		}
+		if in.TranscriptenDelen != nil {
+			if err := auth.RequireRole(r.Context(), auth.RoleAdmin); err != nil {
+				return httpx.Forbidden("Alleen een beheerder kan transcripties delen aan- of uitzetten.")
+			}
 		}
 		f := req.Fields{}
 		if in.Code != nil {
@@ -363,6 +374,11 @@ func updateClient(d *app.Deps) httpx.HandlerFunc {
 			if err := lockClient(r.Context(), tx, id, true); err != nil {
 				return err
 			}
+			if in.TranscriptenDelen != nil {
+				if err := setTranscripts(r.Context(), tx, id, *in.TranscriptenDelen); err != nil {
+					return err
+				}
+			}
 			if err := checkLocation(r.Context(), tx, location); err != nil {
 				return err
 			}
@@ -402,7 +418,8 @@ func updateClient(d *app.Deps) httpx.HandlerFunc {
 			for name, set := range map[string]bool{"code": in.Code != nil, "display_name": in.DisplayName != nil,
 				"location_id": in.LocationID.Set, "language": in.Language != nil, "active_profile_id": in.ActiveProfileID != nil,
 				"volume": in.Volume != nil, "led_mode": in.LedMode != nil, "timing": in.Timing.Set,
-				"help_profile": in.HelpProfile.Set, "caretaker": in.Caretaker.Set, "help_settings": in.HelpSettings.Set} {
+				"help_profile": in.HelpProfile.Set, "caretaker": in.Caretaker.Set, "help_settings": in.HelpSettings.Set,
+				"transcripten_delen": in.TranscriptenDelen != nil} {
 				if set {
 					changed = append(changed, name)
 				}
@@ -421,6 +438,25 @@ func updateClient(d *app.Deps) httpx.HandlerFunc {
 		httpx.WriteJSON(w, http.StatusOK, c)
 		return nil
 	}
+}
+
+// setTranscripts zet transcripten_delen en schrijft bij een wijziging een eigen auditregel.
+func setTranscripts(ctx context.Context, tx pgx.Tx, id string, on bool) error {
+	var old bool
+	if err := tx.QueryRow(ctx, `SELECT transcripten_delen FROM clients WHERE id = $1`, id).Scan(&old); err != nil {
+		return err
+	}
+	if old == on {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `UPDATE clients SET transcripten_delen = $2 WHERE id = $1`, id, on); err != nil {
+		return err
+	}
+	action := "client.transcripten_delen_uit"
+	if on {
+		action = "client.transcripten_delen_aan"
+	}
+	return org.Audit(ctx, tx, action, "client", id, map[string]any{"transcripten_delen": on})
 }
 
 func archiveClient(d *app.Deps) httpx.HandlerFunc {

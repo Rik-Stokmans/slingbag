@@ -15,10 +15,14 @@ import (
 // DefaultBaseURL is het adres van de OpenRouter-API.
 const DefaultBaseURL = "https://openrouter.ai/api/v1"
 
-// ProviderPolicy is de aanbiedersregel die elk verzoek krijgt: alleen aanbieders zonder opslag
-// (zero data retention) en die niet met de gegevens trainen. Niet instelbaar.
-func ProviderPolicy() map[string]any {
-	return map[string]any{"zdr": true, "data_collection": "deny"}
+// ProviderPolicy is de aanbiedersregel die elk verzoek krijgt. Nooit aanbieders die met de
+// gegevens trainen (data_collection: deny). Met zdrOnly (zdr_only van de organisatie, standaard
+// aan) bovendien alleen aanbieders zonder opslag (zero data retention).
+func ProviderPolicy(zdrOnly bool) map[string]any {
+	if zdrOnly {
+		return map[string]any{"zdr": true, "data_collection": "deny"}
+	}
+	return map[string]any{"data_collection": "deny"}
 }
 
 // OpenRouter praat met de OpenRouter-API. De sleutel staat alleen in de cloud.
@@ -56,13 +60,13 @@ func (e *UpstreamError) Error() string { return fmt.Sprintf("ai: OpenRouter gaf 
 func (e *UpstreamError) Unwrap() error { return ErrUnavailable }
 
 // Post stuurt body als JSON naar path en geeft het ruwe antwoord. De aanbiedersregel wordt altijd
-// gezet (een meegestuurde "provider" wordt overschreven). Bij een status ≥ 400 wordt de body
-// gesloten en komt er een *UpstreamError terug.
-func (o *OpenRouter) Post(ctx context.Context, path string, body map[string]any) (*http.Response, error) {
+// gezet uit zdrOnly (een meegestuurde "provider" wordt overschreven). Bij een status ≥ 400 wordt
+// de body gesloten en komt er een *UpstreamError terug.
+func (o *OpenRouter) Post(ctx context.Context, path string, body map[string]any, zdrOnly bool) (*http.Response, error) {
 	if o == nil || o.Key == "" {
 		return nil, ErrUnavailable
 	}
-	body["provider"] = ProviderPolicy()
+	body["provider"] = ProviderPolicy(zdrOnly)
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -154,7 +158,7 @@ func (o *OpenRouter) Chat(ctx context.Context, req ChatRequest) (ChatResponse, e
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	resp, err := o.Post(ctx, "/chat/completions", body)
+	resp, err := o.Post(ctx, "/chat/completions", body, !req.AllowNonZDR)
 	if err != nil {
 		return ChatResponse{}, err
 	}

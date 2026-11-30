@@ -13,6 +13,7 @@ import (
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/live"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/app"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/auth"
+	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/config"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/db"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/httpx"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/sync"
@@ -26,14 +27,21 @@ type Options struct {
 	PublicURL string
 	// TrustProxy: X-Forwarded-For en X-Forwarded-Proto vertrouwen (TRUST_PROXY_HEADERS=1).
 	TrustProxy bool
+	// ProxyHops is het aantal vertrouwde proxy's vóór de API (TRUSTED_PROXY_HOPS, standaard 1);
+	// het IP-adres van de aanvrager is de zoveelste waarde van rechts in X-Forwarded-For.
+	ProxyHops int
 	// ClaimsPerMinute en AuthPerMinute begrenzen pogingen per IP-adres.
 	ClaimsPerMinute, AuthPerMinute int
 }
 
 // OptionsFromEnv leest de opties uit de omgeving.
 func OptionsFromEnv(getenv func(string) string) Options {
+	hops := config.Int(getenv, "TRUSTED_PROXY_HOPS", 1)
+	if hops < 1 {
+		hops = 1
+	}
 	return Options{PublicURL: getenv("API_PUBLIC_URL"), TrustProxy: getenv("TRUST_PROXY_HEADERS") == "1",
-		ClaimsPerMinute: 10, AuthPerMinute: 30}
+		ProxyHops: hops, ClaimsPerMinute: 10, AuthPerMinute: 30}
 }
 
 type api struct {
@@ -73,6 +81,7 @@ func RegisterWith(mux *http.ServeMux, d *app.Deps, opts Options) {
 	mux.Handle("GET /v1/devices/{deviceId}", d.Staff(a.get))
 	mux.Handle("PATCH /v1/devices/{deviceId}", d.Writer(a.update))
 	mux.Handle("POST /v1/devices/{deviceId}/revoke", d.Writer(a.revoke))
+	mux.Handle("POST /v1/device/unpair", d.Device(a.unpair))
 }
 
 var (
@@ -89,7 +98,7 @@ func (a *api) staffTx(r *http.Request, fn func(pgx.Tx) error) error {
 }
 
 func (a *api) rateLimited(w http.ResponseWriter, r *http.Request, l *limiter) error {
-	ok, wait := l.allow(clientIP(r, a.opts.TrustProxy))
+	ok, wait := l.allow(clientIP(r, a.opts.TrustProxy, a.opts.ProxyHops))
 	if ok {
 		return nil
 	}

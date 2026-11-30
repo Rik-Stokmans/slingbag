@@ -189,6 +189,31 @@ type Device struct {
 	Token    string
 }
 
+// Report maakt een door dit apparaat ondertekend rapport (settings_result, command_ack of
+// status) met als tijdstip nu, als JSON.
+func (d Device) Report(t *testing.T, kind string, body any) []byte {
+	t.Helper()
+	return d.ReportAt(t, kind, body, time.Now())
+}
+
+// ReportAt is Report met een eigen tijdstip.
+func (d Device) ReportAt(t *testing.T, kind string, body any, ts time.Time) []byte {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := signing.SignDeviceReport(d.Key, signing.DeviceReport{DeviceID: d.ID, Kind: kind, Body: raw, TS: signing.FormatTime(ts)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 // NewDeviceKey maakt een willekeurige apparaatsleutel.
 func NewDeviceKey(t *testing.T) ed25519.PrivateKey {
 	t.Helper()

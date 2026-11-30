@@ -40,16 +40,16 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) error {
 		}
 		var updated time.Time
 		if err := tx.QueryRow(ctx, `INSERT INTO org_ai_settings (org_id, chat_model, memory_model, transcription_model,
-				speech_model, speech_voice, trends_model, reasoning_effort, monthly_budget_eur, updated_by)
-			VALUES (app_current_org(), $1, $2, $3, $4, $5, $6, $7, $8, $9)
+				speech_model, speech_voice, trends_model, reasoning_effort, monthly_budget_eur, updated_by, zdr_only)
+			VALUES (app_current_org(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			ON CONFLICT (org_id) DO UPDATE SET chat_model = EXCLUDED.chat_model, memory_model = EXCLUDED.memory_model,
 				transcription_model = EXCLUDED.transcription_model, speech_model = EXCLUDED.speech_model,
 				speech_voice = EXCLUDED.speech_voice, trends_model = EXCLUDED.trends_model,
 				reasoning_effort = EXCLUDED.reasoning_effort, monthly_budget_eur = EXCLUDED.monthly_budget_eur,
-				updated_by = EXCLUDED.updated_by
+				updated_by = EXCLUDED.updated_by, zdr_only = EXCLUDED.zdr_only
 			RETURNING updated_at`,
 			next.ChatModel, next.MemoryModel, next.TranscriptionModel, next.SpeechModel, next.SpeechVoice,
-			next.TrendsModel, next.ReasoningEffort, next.MonthlyBudgetEUR, nullable(id.UserID)).Scan(&updated); err != nil {
+			next.TrendsModel, next.ReasoningEffort, next.MonthlyBudgetEUR, nullable(id.UserID), next.ZDROnly).Scan(&updated); err != nil {
 			return err
 		}
 		next.UpdatedAt = &updated
@@ -58,6 +58,18 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) error {
 			VALUES (app_current_org(), $1, 'ai.settings.update', 'org_ai_settings', app_current_org()::text, $2, $3)`,
 			nullable(id.UserID), details, nullable(httpx.RequestID(ctx))); err != nil {
 			return err
+		}
+		if current.ZDROnly != next.ZDROnly {
+			// Eigen auditregel: uitzetten betekent dat aanbieders gesprekken tijdelijk mogen bewaren.
+			action := "ai.zdr_only.uit"
+			if next.ZDROnly {
+				action = "ai.zdr_only.aan"
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO audit_log (org_id, actor_user_id, action, entity_type, entity_id, details, request_id)
+				VALUES (app_current_org(), $1, $2, 'org_ai_settings', app_current_org()::text, jsonb_build_object('zdr_only', $3::boolean), $4)`,
+				nullable(id.UserID), action, next.ZDROnly, nullable(httpx.RequestID(ctx))); err != nil {
+				return err
+			}
 		}
 		out = next
 		return nil
@@ -84,6 +96,7 @@ func changes(a, b Settings) map[string][2]any {
 	cmp("speech_voice", a.SpeechVoice, b.SpeechVoice)
 	cmp("trends_model", a.TrendsModel, b.TrendsModel)
 	cmp("reasoning_effort", a.ReasoningEffort, b.ReasoningEffort)
+	cmp("zdr_only", a.ZDROnly, b.ZDROnly)
 	var x, y any
 	if a.MonthlyBudgetEUR != nil {
 		x = *a.MonthlyBudgetEUR

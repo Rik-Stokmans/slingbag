@@ -21,6 +21,7 @@ type Service struct {
 	DB         db.Beginner // nil = geen database (alleen in dev zonder DATABASE_URL)
 	LLM        ai.LLM      // OpenRouter of, in tests, ai.FakeLLM
 	AIDefaults ai.Settings // modellen als de organisatie geen eigen instellingen heeft
+	USDEURRate float64     // omrekenkoers voor het maandbudget (USD_EUR_RATE)
 	Agg        Aggregator
 	Now        func() time.Time
 	Log        *slog.Logger
@@ -64,6 +65,7 @@ func NewService(d *app.Deps, getenv func(string) string) *Service {
 	s := &Service{
 		LLM:               ai.NewLLM(d.Config.OpenRouterBaseURL, d.Config.OpenRouterKey),
 		AIDefaults:        ai.DefaultSettings(d.Config),
+		USDEURRate:        d.Config.USDEURRate,
 		Agg:               Aggregator{TZ: tz, Loc: loc},
 		Now:               now,
 		Log:               d.Log,

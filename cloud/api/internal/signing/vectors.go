@@ -44,6 +44,7 @@ type TestVectors struct {
 	PairingClaim    SignedVec         `json:"pairing_claim"`
 	EventBatch      SignedVec         `json:"event_batch"`
 	RelayToken      SignedVec         `json:"relay_token"`
+	DeviceReport    SignedVec         `json:"device_report"`
 }
 
 // KeyVec beschrijft een testsleutel.
@@ -122,6 +123,7 @@ const TestSettingsPayload = `{
     "actief": true,
     "geheugen_bijwerken": true,
     "gesprekken_bewaren": false,
+    "transcripten_delen": false,
     "bewaartermijn_dagen": 7,
     "spreekpauze_s": 1.6,
     "stilte_s": 10,
@@ -198,6 +200,7 @@ func BuildTestVectors() (TestVectors, error) {
 			"settings": DomainSettings, "command": DomainCommand, "challenge": DomainChallenge,
 			"device_auth": DomainDeviceAuth, "device_token": DomainDeviceToken,
 			"pairing_claim": DomainPairingClaim, "event_batch": DomainEventBatch, "relay": DomainRelay,
+			"device_report": DomainDeviceReport,
 		},
 		Keys: map[string]KeyVec{
 			"cloud":  keyVec(TestCloudSeed, TestCloudKeyID),
@@ -322,6 +325,14 @@ func BuildTestVectors() (TestVectors, error) {
 		return v, err
 	}
 	if v.RelayToken, err = signedVec(DomainRelay, "cloud", relay); err != nil {
+		return v, err
+	}
+	report, err := SignDeviceReport(device, DeviceReport{DeviceID: TestDeviceID, Kind: ReportSettingsResult,
+		Body: json.RawMessage(`{"errors":[],"result":"toegepast","version":42}`), TS: "2026-11-30T09:16:05Z"})
+	if err != nil {
+		return v, err
+	}
+	if v.DeviceReport, err = signedVec(DomainDeviceReport, "device", report); err != nil {
 		return v, err
 	}
 	return v, nil

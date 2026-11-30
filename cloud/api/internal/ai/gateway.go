@@ -172,6 +172,8 @@ func (s *Service) chat(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// Nooit tegenhouden door het budget; alleen een waarschuwing in de header.
+	s.budgetWarning(ctx, w, settings)
 	if s.Upstream == nil {
 		return errNoAI()
 	}
@@ -200,7 +202,7 @@ func (s *Service) chat(w http.ResponseWriter, r *http.Request) error {
 	}
 	rec := UsageRecord{Purpose: PurposeChat, Model: settings.ChatModel}
 	start := s.Now()
-	resp, err := s.Upstream.Post(ctx, "/chat/completions", body)
+	resp, err := s.Upstream.Post(ctx, "/chat/completions", body, settings.ZDROnly)
 	if err != nil {
 		rec.Status, rec.Latency = StatusError, time.Since(start)
 		if errors.Is(err, context.Canceled) {
@@ -427,6 +429,8 @@ func (s *Service) transcribe(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// Nooit tegenhouden door het budget; alleen een waarschuwing in de header.
+	s.budgetWarning(ctx, w, settings)
 	if s.Upstream == nil {
 		return errNoAI()
 	}
@@ -436,7 +440,7 @@ func (s *Service) transcribe(w http.ResponseWriter, r *http.Request) error {
 		"model":       settings.TranscriptionModel,
 		"input_audio": map[string]any{"data": req.InputAudio.Data, "format": "wav"},
 		"language":    req.Language,
-	})
+	}, settings.ZDROnly)
 	if err != nil {
 		rec.Status, rec.Latency = StatusError, time.Since(start)
 		s.record(ctx, rec)
@@ -508,6 +512,8 @@ func (s *Service) speech(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// Nooit tegenhouden door het budget; alleen een waarschuwing in de header.
+	s.budgetWarning(ctx, w, settings)
 	if s.Upstream == nil {
 		return errNoAI()
 	}
@@ -521,7 +527,7 @@ func (s *Service) speech(w http.ResponseWriter, r *http.Request) error {
 	}
 	rec := UsageRecord{Purpose: req.Purpose, Model: settings.SpeechModel, Characters: utf8.RuneCountInString(req.Input)}
 	start := s.Now()
-	resp, err := s.Upstream.Post(ctx, "/audio/speech", body)
+	resp, err := s.Upstream.Post(ctx, "/audio/speech", body, settings.ZDROnly)
 	if err != nil {
 		rec.Status, rec.Latency = StatusError, time.Since(start)
 		s.record(ctx, rec)
@@ -587,13 +593,15 @@ func (s *Service) memory(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// Nooit tegenhouden door het budget; alleen een waarschuwing in de header.
+	s.budgetWarning(ctx, w, settings)
 	if s.Upstream == nil {
 		return errNoAI()
 	}
 	rec := UsageRecord{Purpose: PurposeMemory, Model: settings.MemoryModel}
 	start := s.Now()
 	resp, err := s.Upstream.Chat(ctx, ChatRequest{Model: settings.MemoryModel, Messages: msgs, MaxTokens: 1500,
-		JSON: true, Effort: settings.ReasoningEffort})
+		JSON: true, Effort: settings.ReasoningEffort, AllowNonZDR: !settings.ZDROnly})
 	rec.Latency = time.Since(start)
 	if err != nil {
 		rec.Status = StatusError
