@@ -174,7 +174,9 @@ paths:
       tags: [org]
       operationId: listLocations
       summary: Locaties
-      parameters: [{ $ref: "#/components/parameters/OrgHeader" }]
+      parameters:
+        - $ref: "#/components/parameters/OrgHeader"
+        - { name: include_archived, in: query, schema: { type: boolean, default: false } }
       responses:
         "200":
           description: Alle locaties.
@@ -467,6 +469,67 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/TemplateVersion" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /v1/templates/{templateId}/draft:
+    parameters:
+      - $ref: "#/components/parameters/OrgHeader"
+      - $ref: "#/components/parameters/TemplateId"
+    get:
+      tags: [templates]
+      operationId: getTemplateDraft
+      summary: Concept van de volgende versie
+      responses:
+        "200":
+          description: Het concept.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TemplateDraft" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [templates]
+      operationId: saveTemplateDraft
+      summary: Concept opslaan (maakt nog geen versie)
+      description: |
+        Eén concept per sjabloon. Het concept onthoudt op welke versie het is gebaseerd
+        (base_version); opslaan zet die op de huidige nieuwste versie.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TemplateVersionInput" }
+      responses:
+        "200":
+          description: Opgeslagen.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TemplateDraft" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+    delete:
+      tags: [templates]
+      operationId: discardTemplateDraft
+      summary: Concept weggooien
+      responses:
+        "204": { description: Weggegooid. }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/templates/{templateId}/draft/publish:
+    post:
+      tags: [templates]
+      operationId: publishTemplateDraft
+      summary: Concept publiceren als nieuwe, onveranderlijke versie
+      description: |
+        Weigert met 409 als er sinds het opslaan van het concept een nieuwere versie is
+        gepubliceerd; sla het concept dan opnieuw op na controle.
+      parameters:
+        - $ref: "#/components/parameters/OrgHeader"
+        - $ref: "#/components/parameters/TemplateId"
+      responses:
+        "201":
+          description: Nieuwe versie.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TemplateVersion" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   # ---------------------------------------------------------------- clients
   /v1/clients:
@@ -645,9 +708,18 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               properties:
                 version: { type: integer, minimum: 1, description: Leeg = nieuwste versie. }
                 keep_overrides: { type: boolean, default: true }
+                on_conflict:
+                  type: string
+                  enum: [weigeren, aanpassing, sjabloon]
+                  default: weigeren
+                  description: |
+                    Wat er gebeurt als de cliënt en het sjabloon hetzelfde onderdeel hebben veranderd.
+                    weigeren = 409 met details.conflicts; aanpassing = de aanpassing van de cliënt
+                    houden; sjabloon = de nieuwe sjabloontekst nemen.
       responses:
         "200":
           description: Bijgewerkt.
@@ -655,7 +727,29 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ClientActivity" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: |
+            Al op deze versie, of conflicten tussen aanpassingen en de nieuwe versie
+            (details.conflicts is dan een lijst ActivityUpgradeConflict).
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "422": { $ref: "#/components/responses/Validation" }
+  /v1/clients/{clientId}/activities/{activityId}/upgrade-preview:
+    get:
+      tags: [clients]
+      operationId: previewClientActivityUpgrade
+      summary: Laat zien wat bijwerken naar een andere sjabloonversie oplevert
+      parameters:
+        - $ref: "#/components/parameters/OrgHeader"
+        - $ref: "#/components/parameters/ClientId"
+        - $ref: "#/components/parameters/ActivityId"
+        - { name: version, in: query, description: Leeg = nieuwste versie., schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: Resultaat van samenvoegen, zonder iets op te slaan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ActivityUpgradePreview" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /v1/clients/{clientId}/profiles:
     parameters:
       - $ref: "#/components/parameters/OrgHeader"
@@ -1884,6 +1978,7 @@ components:
         description: { type: string }
         category: { type: string }
         latest_version: { type: integer, minimum: 1 }
+        has_draft: { type: boolean, description: Er is een concept voor de volgende versie. }
         created_at: { type: string, format: date-time }
         archived_at: { type: [string, "null"], format: date-time }
     TemplateDetail:
@@ -1894,6 +1989,7 @@ components:
           properties:
             latest: { $ref: "#/components/schemas/TemplateVersion" }
             clients_using: { type: integer, description: Aantal cliëntactiviteiten op dit sjabloon. }
+            draft: { oneOf: [{ $ref: "#/components/schemas/TemplateDraft" }, { type: "null" }] }
     TemplateInput:
       type: object
       required: [slug, title, content]
@@ -1922,6 +2018,16 @@ components:
         change_note: { type: string }
         created_by: { type: [string, "null"], format: uuid }
         created_at: { type: string, format: date-time }
+    TemplateDraft:
+      type: object
+      required: [template_id, base_version, content, updated_at]
+      properties:
+        template_id: { type: string, format: uuid }
+        base_version: { type: integer, minimum: 1, description: Nieuwste versie toen het concept werd opgeslagen. }
+        content: { $ref: "#/components/schemas/ActivityContent" }
+        change_note: { type: string }
+        updated_by: { type: [string, "null"], format: uuid }
+        updated_at: { type: string, format: date-time }
     TemplateVersionInput:
       type: object
       required: [content]
@@ -2054,6 +2160,30 @@ components:
       properties:
         overrides: { $ref: "#/components/schemas/ActivityOverrides" }
         enabled: { type: boolean }
+    ActivityUpgradeConflict:
+      type: object
+      description: |
+        Een onderdeel dat zowel de cliënt (overrides) als het sjabloon (nieuwe versie) heeft veranderd.
+        Bij stappen gaat het om een aaneengesloten blok; step is het eerste stapnummer (1 = eerste stap)
+        in de vastgepinde versie.
+      required: [field]
+      properties:
+        field: { type: string, enum: [naam, uitnodiging, stappen, afsluiting, en] }
+        step: { type: integer, minimum: 1 }
+        base: { description: Waarde in de vastgepinde versie. }
+        override: { description: Waarde volgens de aanpassing van de cliënt. }
+        template: { description: Waarde in de nieuwe versie. }
+    ActivityUpgradePreview:
+      type: object
+      required: [from_version, to_version, overrides, content, conflicts]
+      properties:
+        from_version: { type: integer, minimum: 1 }
+        to_version: { type: integer, minimum: 1 }
+        overrides:
+          $ref: "#/components/schemas/ActivityOverrides"
+          description: Aanpassingen na samenvoegen (conflicten volgens de aanpassing van de cliënt).
+        content: { $ref: "#/components/schemas/ActivityContent" }
+        conflicts: { type: array, items: { $ref: "#/components/schemas/ActivityUpgradeConflict" } }
     Profile:
       type: object
       description: config.json profielen[].
@@ -2067,6 +2197,11 @@ components:
         answer_wait_s: { type: integer, minimum: 10, maximum: 600 }
         button_explanation: { type: boolean }
         short_steps: { type: boolean }
+        speech_pause_s:
+          type: [number, "null"]
+          minimum: 0.6
+          maximum: 5
+          description: Spreekpauze van de hulpknop voor dit profiel; leeg = help_settings.spreekpauze_s van de cliënt.
         active: { type: boolean }
     ProfileInput:
       type: object
@@ -2079,6 +2214,7 @@ components:
         answer_wait_s: { type: integer, minimum: 10, maximum: 600, default: 60 }
         button_explanation: { type: boolean, default: true }
         short_steps: { type: boolean, default: false }
+        speech_pause_s: { type: [number, "null"], minimum: 0.6, maximum: 5 }
     ProfileUpdate:
       type: object
       additionalProperties: false
@@ -2088,6 +2224,7 @@ components:
         answer_wait_s: { type: integer, minimum: 10, maximum: 600 }
         button_explanation: { type: boolean }
         short_steps: { type: boolean }
+        speech_pause_s: { type: [number, "null"], minimum: 0.6, maximum: 5 }
     Schedule:
       type: object
       description: config.json planning[].

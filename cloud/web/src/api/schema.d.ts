@@ -315,6 +315,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/templates/{templateId}/draft": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path: {
+                templateId: components["parameters"]["TemplateId"];
+            };
+            cookie?: never;
+        };
+        /** Concept van de volgende versie */
+        get: operations["getTemplateDraft"];
+        /**
+         * Concept opslaan (maakt nog geen versie)
+         * @description Eén concept per sjabloon. Het concept onthoudt op welke versie het is gebaseerd
+         *     (base_version); opslaan zet die op de huidige nieuwste versie.
+         */
+        put: operations["saveTemplateDraft"];
+        post?: never;
+        /** Concept weggooien */
+        delete: operations["discardTemplateDraft"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/templates/{templateId}/draft/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Concept publiceren als nieuwe, onveranderlijke versie
+         * @description Weigert met 409 als er sinds het opslaan van het concept een nieuwere versie is
+         *     gepubliceerd; sla het concept dan opnieuw op na controle.
+         */
+        post: operations["publishTemplateDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/clients": {
         parameters: {
             query?: never;
@@ -432,6 +481,23 @@ export interface paths {
         put?: never;
         /** Naar de nieuwste sjabloonversie (aanpassingen blijven) */
         post: operations["upgradeClientActivity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/clients/{clientId}/activities/{activityId}/upgrade-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Laat zien wat bijwerken naar een andere sjabloonversie oplevert */
+        get: operations["previewClientActivityUpgrade"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1418,6 +1484,8 @@ export interface components {
             description?: string;
             category: string;
             latest_version: number;
+            /** @description Er is een concept voor de volgende versie. */
+            has_draft?: boolean;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -1427,6 +1495,7 @@ export interface components {
             latest: components["schemas"]["TemplateVersion"];
             /** @description Aantal cliëntactiviteiten op dit sjabloon. */
             clients_using?: number;
+            draft?: components["schemas"]["TemplateDraft"] | null;
         };
         TemplateInput: {
             slug: string;
@@ -1452,6 +1521,18 @@ export interface components {
             created_by?: string | null;
             /** Format: date-time */
             created_at: string;
+        };
+        TemplateDraft: {
+            /** Format: uuid */
+            template_id: string;
+            /** @description Nieuwste versie toen het concept werd opgeslagen. */
+            base_version: number;
+            content: components["schemas"]["ActivityContent"];
+            change_note?: string;
+            /** Format: uuid */
+            updated_by?: string | null;
+            /** Format: date-time */
+            updated_at: string;
         };
         TemplateVersionInput: {
             content: components["schemas"]["ActivityContent"];
@@ -1576,6 +1657,30 @@ export interface components {
             overrides?: components["schemas"]["ActivityOverrides"];
             enabled?: boolean;
         };
+        /**
+         * @description Een onderdeel dat zowel de cliënt (overrides) als het sjabloon (nieuwe versie) heeft veranderd.
+         *     Bij stappen gaat het om een aaneengesloten blok; step is het eerste stapnummer (1 = eerste stap)
+         *     in de vastgepinde versie.
+         */
+        ActivityUpgradeConflict: {
+            /** @enum {string} */
+            field: "naam" | "uitnodiging" | "stappen" | "afsluiting" | "en";
+            step?: number;
+            /** @description Waarde in de vastgepinde versie. */
+            base?: unknown;
+            /** @description Waarde volgens de aanpassing van de cliënt. */
+            override?: unknown;
+            /** @description Waarde in de nieuwe versie. */
+            template?: unknown;
+        };
+        ActivityUpgradePreview: {
+            from_version: number;
+            to_version: number;
+            /** @description Aanpassingen na samenvoegen (conflicten volgens de aanpassing van de cliënt). */
+            overrides: components["schemas"]["ActivityOverrides"];
+            content: components["schemas"]["ActivityContent"];
+            conflicts: components["schemas"]["ActivityUpgradeConflict"][];
+        };
         /** @description config.json profielen[]. */
         Profile: {
             /** Format: uuid */
@@ -1588,6 +1693,8 @@ export interface components {
             answer_wait_s: number;
             button_explanation: boolean;
             short_steps: boolean;
+            /** @description Spreekpauze van de hulpknop voor dit profiel; leeg = help_settings.spreekpauze_s van de cliënt. */
+            speech_pause_s?: number | null;
             active: boolean;
         };
         ProfileInput: {
@@ -1601,6 +1708,7 @@ export interface components {
             button_explanation: boolean;
             /** @default false */
             short_steps: boolean;
+            speech_pause_s?: number | null;
         };
         ProfileUpdate: {
             name?: string;
@@ -1608,6 +1716,7 @@ export interface components {
             answer_wait_s?: number;
             button_explanation?: boolean;
             short_steps?: boolean;
+            speech_pause_s?: number | null;
         };
         /** @description config.json planning[]. */
         Schedule: {
@@ -2457,7 +2566,9 @@ export interface operations {
     };
     listLocations: {
         parameters: {
-            query?: never;
+            query?: {
+                include_archived?: boolean;
+            };
             header?: {
                 /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
                 "X-Org-Id"?: components["parameters"]["OrgHeader"];
@@ -2959,6 +3070,114 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    getTemplateDraft: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path: {
+                templateId: components["parameters"]["TemplateId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Het concept. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateDraft"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    saveTemplateDraft: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path: {
+                templateId: components["parameters"]["TemplateId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TemplateVersionInput"];
+            };
+        };
+        responses: {
+            /** @description Opgeslagen. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateDraft"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+        };
+    };
+    discardTemplateDraft: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path: {
+                templateId: components["parameters"]["TemplateId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Weggegooid. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    publishTemplateDraft: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path: {
+                templateId: components["parameters"]["TemplateId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Nieuwe versie. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateVersion"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
     listClients: {
         parameters: {
             query?: {
@@ -3264,6 +3483,14 @@ export interface operations {
                     version?: number;
                     /** @default true */
                     keep_overrides?: boolean;
+                    /**
+                     * @description Wat er gebeurt als de cliënt en het sjabloon hetzelfde onderdeel hebben veranderd.
+                     *     weigeren = 409 met details.conflicts; aanpassing = de aanpassing van de cliënt
+                     *     houden; sjabloon = de nieuwe sjabloontekst nemen.
+                     * @default weigeren
+                     * @enum {string}
+                     */
+                    on_conflict?: "weigeren" | "aanpassing" | "sjabloon";
                 };
             };
         };
@@ -3278,7 +3505,49 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+            /**
+             * @description Al op deze versie, of conflicten tussen aanpassingen en de nieuwe versie
+             *     (details.conflicts is dan een lijst ActivityUpgradeConflict).
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             422: components["responses"]["Validation"];
+        };
+    };
+    previewClientActivityUpgrade: {
+        parameters: {
+            query?: {
+                /** @description Leeg = nieuwste versie. */
+                version?: number;
+            };
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path: {
+                clientId: components["parameters"]["ClientId"];
+                activityId: components["parameters"]["ActivityId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Resultaat van samenvoegen, zonder iets op te slaan. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityUpgradePreview"];
+                };
+            };
+            404: components["responses"]["NotFound"];
         };
     };
     listProfiles: {

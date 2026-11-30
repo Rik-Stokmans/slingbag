@@ -12,7 +12,11 @@ Het contract staat in [`openapi.yaml`](openapi.yaml) (OpenAPI 3.1) en is leidend
 | `internal/platform/*` | Werkt en is getest: config, database met RLS-scope, migraties, auth (OIDC en ontwikkel-login), HTTP-hulpmiddelen, testdatabase. |
 | `internal/signing` | Werkt en is getest tegen de testvectoren: canonieke JSON en alle ondertekende berichten van het protocol. |
 | `migrations/0001_schema.sql` | Volledig schema voor alle domeinen, met RLS op elke tabel van een organisatie. |
-| `internal/org`, `templates`, `clients`, `devices`, `sync`, `live`, `trends`, `ai` | **Nog leeg.** Alleen een `Register`-functie en een `doc.go` met wat de eigenaar moet bouwen. De routes uit het contract geven nu 404. |
+| `migrations/0020_org_sjablonen_clienten.sql` | Concepten van sjablonen, spreekpauze per profiel en het koppelen van uitnodigingen bij de eerste login. |
+| `internal/org` | Werkt en is getest: organisatie, locaties, medewerkers met uitnodigingen en rollen, auditlog (zie [`internal/org/README.md`](internal/org/README.md)). |
+| `internal/templates` | Werkt en is getest: sjablonen, concepten en onveranderlijke versies. |
+| `internal/clients` | Werkt en is getest: cliënten, activiteiten vastgepind op een sjabloonversie met aanpassingen en bijwerken (samenvoegen per stap), profielen, planning; lezen komt in het auditlog. |
+| `internal/devices`, `sync`, `live`, `trends`, `ai` | **Nog leeg.** Alleen een `Register`-functie en een `doc.go` met wat de eigenaar moet bouwen. De routes uit het contract geven nu 404. |
 
 ## Mappen
 
@@ -97,6 +101,7 @@ Belangrijke tests:
 - `internal/platform/db/rls_test.go`: vult twee organisaties via de app-rol en bewijst dat de ene niets van de andere ziet of kan wijzigen, in elke tabel; controleert ook dat elke tabel met `org_id` RLS heeft (bewaakt toekomstige migraties).
 - `internal/signing`: canonieke JSON, ondertekenen, domeinscheiding, en controle van het testvectorbestand (actueel én onafhankelijk nagerekend).
 - `cmd/api/openapi_test.go`: elke operatie heeft precies één eigenaar-tag, unieke operationId's, alle `$ref`'s bestaan.
+- `internal/org`, `internal/templates`, `internal/clients`: via de HTTP-API (met `internal/org/orgtest`) dat organisatie B voor elke route van organisatie A "niet gevonden" krijgt, dat `alleen_lezen` elke schrijfroute geweigerd krijgt, en dat de naam van een cliënt nooit in het log of het auditlog komt.
 
 ## Afspraken voor domeinpakketten
 

@@ -155,6 +155,16 @@ func TestStaffAuthenticator(t *testing.T) {
 		t.Fatalf("ontwikkeltoken zonder Dev: %v", err)
 	}
 	a.Dev = dev
+	// Het lidmaatschap moet (nog) bestaan; de rol komt uit de bron, niet uit het token.
+	a.Memberships = fakeMemberships{{UserID: "u9", OrgID: "o9", Role: RoleAdmin}}
+	if id, err := a.Authenticate(ctx, devTok, ""); err != nil || id.Role != RoleAdmin {
+		t.Fatalf("ontwikkeltoken met rol uit de database: %+v %v", id, err)
+	}
+	a.Memberships = fakeMemberships{{UserID: "u8", OrgID: "o9", Role: RoleAdmin}}
+	if _, err := a.Authenticate(ctx, devTok, ""); !errors.Is(err, ErrNoMembership) {
+		t.Fatalf("ontwikkeltoken zonder lidmaatschap: %v", err)
+	}
+	a.Memberships = nil
 	id, err = a.Authenticate(ctx, devTok, "")
 	if err != nil || id.UserID != "u9" || id.Role != RoleBegeleider || !id.CanWrite() || id.Kind != KindStaff {
 		t.Fatalf("ontwikkeltoken: %+v %v", id, err)
