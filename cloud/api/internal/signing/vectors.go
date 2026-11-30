@@ -73,12 +73,12 @@ type SignedVec struct {
 
 // ChallengeVec bevat de uitdaging van de cloud en het antwoord van het apparaat.
 type ChallengeVec struct {
-	Challenge          SignedVec       `json:"challenge"`
-	Response           json.RawMessage `json:"response"`
-	ResponseCanonical  string          `json:"device_signed_canonical"`
-	ResponseInputHex   string          `json:"device_signing_input_hex"`
-	DeviceSignature    string          `json:"device_signature"`
-	VerifyAt           string          `json:"verify_at"`
+	Challenge         SignedVec       `json:"challenge"`
+	Response          json.RawMessage `json:"response"`
+	ResponseCanonical string          `json:"device_signed_canonical"`
+	ResponseInputHex  string          `json:"device_signing_input_hex"`
+	DeviceSignature   string          `json:"device_signature"`
+	VerifyAt          string          `json:"verify_at"`
 }
 
 // TokenVec is een apparaattoken met zijn claims.

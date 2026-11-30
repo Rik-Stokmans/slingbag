@@ -213,7 +213,9 @@ func TestPairingClaim(t *testing.T) {
 
 // --- testvectoren ------------------------------------------------------------------------
 
-func vectorsPath() string { return filepath.Join("..", "..", "..", "..", "docs", "protocol-testvectors.json") }
+func vectorsPath() string {
+	return filepath.Join("..", "..", "..", "..", "docs", "protocol-testvectors.json")
+}
 
 // TestVectorsFileUpToDate controleert dat het bestand in docs/ gelijk is aan wat de generator maakt.
 func TestVectorsFileUpToDate(t *testing.T) {
