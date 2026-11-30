@@ -16,6 +16,7 @@
 //	GET   /v1/clients/{clientId}/conversations    gesprekssamenvattingen (medewerker)
 //	POST  /v1/relay/devices/{deviceId}/events     door de telefoon doorgegeven, apparaat-ondertekende batch
 //	POST  /v1/relay/devices/{deviceId}/settings-ack
+//	POST  /v1/devices/{deviceId}/relay-token      relaytoken (scope log) om via bluetooth het logboek te lezen
 //
 // Tabellen: settings_packages, device_events, conversation_summaries, devices (versies en ack_seq).
 //

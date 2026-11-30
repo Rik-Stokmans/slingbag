@@ -843,6 +843,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/devices/{deviceId}/relay-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Kort geldig relaytoken om via bluetooth het logboek te lezen
+         * @description Het logboek van de Pi is niet door de cloud ondertekend. Daarom vraagt de Pi bij het lezen via
+         *     bluetooth om dit token (scope `log`, 5 minuten geldig), zodat alleen ingelogde medewerkers van
+         *     de eigen organisatie gebeurtenissen kunnen ophalen.
+         */
+        post: operations["createRelayToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/device/ws": {
         parameters: {
             query?: never;
@@ -1749,6 +1771,16 @@ export interface components {
             /** Format: date-time */
             acknowledged_at?: string | null;
             rejected_reason?: string | null;
+        };
+        /** @description Ondertekend met de cloudsleutel, domein slingbag/relay/v1 (docs/protocol.md). */
+        RelayToken: {
+            /** Format: uuid */
+            device_id: string;
+            scope: "log"[];
+            issued_at: string;
+            expires_at: string;
+            key_id: string;
+            signature: string;
         };
         SettingsAck: {
             version: number;
@@ -4023,6 +4055,33 @@ export interface operations {
                 };
                 content?: never;
             };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    createRelayToken: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path: {
+                deviceId: components["parameters"]["DeviceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ondertekend token. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RelayToken"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
     };

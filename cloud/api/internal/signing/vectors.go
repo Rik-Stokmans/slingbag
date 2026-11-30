@@ -43,6 +43,7 @@ type TestVectors struct {
 	DeviceToken     TokenVec          `json:"device_token"`
 	PairingClaim    SignedVec         `json:"pairing_claim"`
 	EventBatch      SignedVec         `json:"event_batch"`
+	RelayToken      SignedVec         `json:"relay_token"`
 }
 
 // KeyVec beschrijft een testsleutel.
@@ -196,7 +197,7 @@ func BuildTestVectors() (TestVectors, error) {
 		Domains: map[string]string{
 			"settings": DomainSettings, "command": DomainCommand, "challenge": DomainChallenge,
 			"device_auth": DomainDeviceAuth, "device_token": DomainDeviceToken,
-			"pairing_claim": DomainPairingClaim, "event_batch": DomainEventBatch,
+			"pairing_claim": DomainPairingClaim, "event_batch": DomainEventBatch, "relay": DomainRelay,
 		},
 		Keys: map[string]KeyVec{
 			"cloud":  keyVec(TestCloudSeed, TestCloudKeyID),
@@ -313,6 +314,14 @@ func BuildTestVectors() (TestVectors, error) {
 	_ = json.Unmarshal(batch, &batchObj)
 	batchObj["signature"], _ = json.Marshal(batchSig)
 	if v.EventBatch, err = signedVec(DomainEventBatch, "device", batchObj); err != nil {
+		return v, err
+	}
+	relay, err := cloud.SignRelayToken(RelayToken{DeviceID: TestDeviceID, Scope: []string{"log"},
+		IssuedAt: "2026-11-30T09:30:00Z", ExpiresAt: "2026-11-30T09:35:00Z"})
+	if err != nil {
+		return v, err
+	}
+	if v.RelayToken, err = signedVec(DomainRelay, "cloud", relay); err != nil {
 		return v, err
 	}
 	return v, nil

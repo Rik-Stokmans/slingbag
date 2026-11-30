@@ -1146,6 +1146,27 @@ paths:
         "204": { description: Verwerkt. }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /v1/devices/{deviceId}/relay-token:
+    post:
+      tags: [sync]
+      operationId: createRelayToken
+      summary: Kort geldig relaytoken om via bluetooth het logboek te lezen
+      description: |
+        Het logboek van de Pi is niet door de cloud ondertekend. Daarom vraagt de Pi bij het lezen via
+        bluetooth om dit token (scope `log`, 5 minuten geldig), zodat alleen ingelogde medewerkers van
+        de eigen organisatie gebeurtenissen kunnen ophalen.
+      parameters:
+        - $ref: "#/components/parameters/OrgHeader"
+        - $ref: "#/components/parameters/DeviceId"
+      responses:
+        "201":
+          description: Ondertekend token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RelayToken" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   # ---------------------------------------------------------------- live
   /v1/device/ws:
     get:
@@ -2254,6 +2275,17 @@ components:
         created_by: { type: [string, "null"], format: uuid }
         acknowledged_at: { type: [string, "null"], format: date-time }
         rejected_reason: { type: [string, "null"] }
+    RelayToken:
+      type: object
+      description: Ondertekend met de cloudsleutel, domein slingbag/relay/v1 (docs/protocol.md).
+      required: [device_id, scope, issued_at, expires_at, key_id, signature]
+      properties:
+        device_id: { type: string, format: uuid }
+        scope: { type: array, items: { type: string, enum: [log] } }
+        issued_at: { type: string }
+        expires_at: { type: string }
+        key_id: { type: string }
+        signature: { type: string }
     SettingsAck:
       type: object
       required: [version, result]

@@ -363,6 +363,60 @@ func NormalizePairingCode(code string) string {
 	return b.String()
 }
 
+// --- relaytoken (bluetooth) ---------------------------------------------------------------------
+
+// RelayToken geeft een telefoon kort toestemming om via bluetooth iets te lezen dat niet
+// ondertekend is door de cloud (nu alleen het logboek: scope "log").
+type RelayToken struct {
+	DeviceID  string   `json:"device_id"`
+	Scope     []string `json:"scope"`
+	IssuedAt  string   `json:"issued_at"`
+	ExpiresAt string   `json:"expires_at"`
+	KeyID     string   `json:"key_id"`
+	Signature string   `json:"signature,omitempty"`
+}
+
+// RelayScopes zijn de toegestane scopes van een relaytoken.
+var RelayScopes = []string{"log"}
+
+// SignRelayToken vult key_id en signature in.
+func (s Signer) SignRelayToken(t RelayToken) (RelayToken, error) {
+	t.KeyID = s.KeyID
+	t.Signature = ""
+	sig, err := SignObject(s.Key, DomainRelay, t)
+	if err != nil {
+		return t, err
+	}
+	t.Signature = sig
+	return t, nil
+}
+
+// VerifyRelayToken controleert een relaytoken: handtekening, apparaat, scope en geldigheid.
+func VerifyRelayToken(keys KeySet, raw []byte, deviceID, scope string, now time.Time) (RelayToken, error) {
+	var t RelayToken
+	if err := json.Unmarshal(raw, &t); err != nil {
+		return t, ErrMalformed
+	}
+	pub, err := keys.lookup(t.KeyID)
+	if err != nil {
+		return t, err
+	}
+	if err := VerifyObject(pub, DomainRelay, raw); err != nil {
+		return t, err
+	}
+	if t.DeviceID != deviceID {
+		return t, ErrWrongDevice
+	}
+	found := false
+	for _, s := range t.Scope {
+		found = found || s == scope
+	}
+	if !found {
+		return t, fmt.Errorf("%w: scope %q ontbreekt", ErrMalformed, scope)
+	}
+	return t, checkWindow(t.IssuedAt, t.ExpiresAt, now)
+}
+
 // --- (c) gebeurtenissen via relay ---------------------------------------------------------------
 
 // SignEventBatch ondertekent een gebeurtenissenbatch met de apparaatsleutel (verplicht bij relay).

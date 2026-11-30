@@ -283,6 +283,7 @@ func TestVectorsIndependently(t *testing.T) {
 	check("challenge", v.Challenge.Challenge, cloud)
 	check("pairing", v.PairingClaim, device)
 	check("events", v.EventBatch, device)
+	check("relay", v.RelayToken, cloud)
 
 	keys := KeySet{TestCloudKeyID: cloud}
 	if _, err := VerifySettings(keys, v.Settings.Message, TestDeviceID, 41); err != nil {
@@ -303,9 +304,36 @@ func TestVectorsIndependently(t *testing.T) {
 	if _, err := VerifyDeviceToken(keys, v.DeviceToken.Token, at); err != nil {
 		t.Errorf("apparaattoken: %v", err)
 	}
+	if _, err := VerifyRelayToken(keys, v.RelayToken.Message, TestDeviceID, "log", time.Date(2026, 11, 30, 9, 31, 0, 0, time.UTC)); err != nil {
+		t.Errorf("relaytoken: %v", err)
+	}
 	var claim PairingClaim
 	_ = json.Unmarshal(v.PairingClaim.Message, &claim)
 	if p, err := VerifyPairingClaim(claim); err != nil || !p.Equal(device) {
 		t.Errorf("koppelverzoek: %v", err)
+	}
+}
+
+func TestRelayToken(t *testing.T) {
+	s := newSigner(t)
+	keys := KeySet{"k1": s.Public()}
+	now := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	tok, err := s.SignRelayToken(RelayToken{DeviceID: "d1", Scope: []string{"log"}, IssuedAt: FormatTime(now),
+		ExpiresAt: FormatTime(now.Add(5 * time.Minute))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(tok)
+	if _, err := VerifyRelayToken(keys, raw, "d1", "log", now.Add(time.Minute)); err != nil {
+		t.Fatalf("geldig relaytoken: %v", err)
+	}
+	if _, err := VerifyRelayToken(keys, raw, "d1", "instellingen", now); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("andere scope: %v", err)
+	}
+	if _, err := VerifyRelayToken(keys, raw, "d2", "log", now); !errors.Is(err, ErrWrongDevice) {
+		t.Fatalf("ander apparaat: %v", err)
+	}
+	if _, err := VerifyRelayToken(keys, raw, "d1", "log", now.Add(time.Hour)); !errors.Is(err, ErrExpired) {
+		t.Fatalf("verlopen: %v", err)
 	}
 }
