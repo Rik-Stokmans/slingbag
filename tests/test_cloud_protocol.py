@@ -435,27 +435,30 @@ def test_samenvattingsprompt_gebruikt_de_waarden_van_het_protocol():
 
 # --- apparaatmeldingen (slingbag/device-report/v1) -------------------------------------------------
 
-REPORT_VECTORS = json.loads((Path(__file__).resolve().parent / "device_report_vectors.json").read_text("utf-8"))
+REPORT_VECTORS = VECTORS["device_reports"]
 
 
-@pytest.mark.parametrize("vector", REPORT_VECTORS["vectors"], ids=lambda v: v["message"]["kind"])
-def test_apparaatmelding_volgens_de_eigen_vector(tmp_path, vector):
-    """Eigen vector (nagerekend met het Go-pakket signing); zie tests/device_report_vectors.json."""
+@pytest.mark.parametrize("vector", REPORT_VECTORS, ids=lambda v: json.loads(v["unsigned_canonical"])["kind"])
+def test_apparaatmelding_volgens_de_gedeelde_testvectoren(tmp_path, vector):
+    """De Pi maakt precies de rapporten uit docs/protocol-testvectors.json (``make testvectors`` in cloud/api)."""
     from slingbag.cloud.protocol import device_report
 
     message = vector["message"]
+    assert vector["domain"] == DOMAINS["device_report"] and vector["signed_by"] == "device"
     unsigned = {k: v for k, v in message.items() if k != "signature"}
     assert canonical(unsigned).decode() == vector["unsigned_canonical"]
     data = signing_input(DOMAINS["device_report"], message)
     assert data.hex() == vector["signing_input_hex"] and data.startswith(b"slingbag/device-report/v1\n")
-    assert b64url(ed25519.sign(DEVICE_SEED, data)) == message["signature"]
+    assert b64url(ed25519.sign(DEVICE_SEED, data)) == message["signature"] == vector["signature"]
     # device_report() maakt precies dit bericht met de apparaatsleutel.
     key = tmp_path / "apparaat.key"
     key.write_bytes(DEVICE_SEED)
     identity = DeviceIdentity(key)
+    assert b64url(identity.public_key) == VECTORS["keys"]["device"]["public_key"]
     made = device_report(identity, message["device_id"], message["kind"], message["body"],
                          parse_utc(message["ts"]))
     assert made == message and set(made) == {"device_id", "kind", "body", "ts", "signature"}
+    assert canonical(made) == canonical(message)
     assert ed25519.verify(identity.public_key, data, b64url_decode(made["signature"]))
     # Elke wijziging (bijvoorbeeld door de telefoon) maakt de handtekening ongeldig.
     forged = copy.deepcopy(message)
@@ -464,24 +467,23 @@ def test_apparaatmelding_volgens_de_eigen_vector(tmp_path, vector):
                               b64url_decode(message["signature"]))
 
 
-def test_apparaatmelding_tegen_de_gedeelde_testvectoren():
-    """Zodra docs/protocol-testvectors.json een device_report-vector heeft, moet de Pi die ook halen."""
-    vector = VECTORS.get("device_report")
-    if vector is None:
-        pytest.skip("docs/protocol-testvectors.json heeft (nog) geen device_report-vector")
-    vectors = vector if isinstance(vector, list) else [vector]
+def test_gedeelde_testvectoren_dekken_alle_soorten():
+    from slingbag.cloud.protocol import REPORT_KINDS
+
+    assert sorted(v["message"]["kind"] for v in REPORT_VECTORS) == sorted(REPORT_KINDS)
+
+
+def test_apparaatmelding_tegen_de_enkele_gedeelde_vector():
+    """De losse device_report-vector (settings_result over HTTPS, body zonder "t")."""
+    item = VECTORS["device_report"]
+    message = item["message"]
     public = b64url_decode(VECTORS["keys"]["device"]["public_key"])
-    for item in vectors:
-        message = item["message"]
-        data = signing_input(DOMAINS["device_report"], message)
-        if "signing_input_hex" in item:
-            assert data.hex() == item["signing_input_hex"]
-        if "unsigned_canonical" in item:
-            assert canonical({k: v for k, v in message.items() if k != "signature"}).decode() == \
-                item["unsigned_canonical"]
-        assert set(message) == {"device_id", "kind", "body", "ts", "signature"}
-        assert ed25519.verify(public, data, b64url_decode(message["signature"]))
-        assert b64url(ed25519.sign(DEVICE_SEED, data)) == message["signature"]
+    data = signing_input(DOMAINS["device_report"], message)
+    assert data.hex() == item["signing_input_hex"]
+    assert canonical({k: v for k, v in message.items() if k != "signature"}).decode() == item["unsigned_canonical"]
+    assert set(message) == {"device_id", "kind", "body", "ts", "signature"}
+    assert ed25519.verify(public, data, b64url_decode(message["signature"]))
+    assert b64url(ed25519.sign(DEVICE_SEED, data)) == message["signature"]
 
 
 def test_apparaatmelding_alleen_bekende_soorten(tmp_path):

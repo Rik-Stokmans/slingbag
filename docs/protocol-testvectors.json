@@ -390,5 +390,78 @@
     "unsigned_canonical": "{\"body\":{\"errors\":[],\"result\":\"toegepast\",\"version\":42},\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"kind\":\"settings_result\",\"ts\":\"2026-11-30T09:16:05Z\"}",
     "signing_input_hex": "736c696e676261672f6465766963652d7265706f72742f76310a7b22626f6479223a7b226572726f7273223a5b5d2c22726573756c74223a22746f65676570617374222c2276657273696f6e223a34327d2c226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c226b696e64223a2273657474696e67735f726573756c74222c227473223a22323032362d31312d33305430393a31363a30355a227d",
     "signature": "dAdGb0eoIjJwGJsQ9fISNOC3YkcubdLuNlDpx1mEklPPKxwtbozhBXUQ-MKPo1hvCtBk-R7Por2xfLYWGh9IDA"
-  }
+  },
+  "device_reports": [
+    {
+      "domain": "slingbag/device-report/v1",
+      "signed_by": "device",
+      "message": {
+        "body": {
+          "cmd_id": "c0ffee00-1111-4222-8333-444455556666",
+          "message": "Volume 50.",
+          "result": "ok",
+          "t": "ack"
+        },
+        "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+        "kind": "command_ack",
+        "signature": "iqX_hTx7i-bfXaHyB4L25OUBS3bPEi8TJOtYeMUsgeoxHCRJZhdqMWGHySeyIyNTLRZIYf7jUGK7pn3ADzKuBw",
+        "ts": "2026-11-30T09:20:05Z"
+      },
+      "unsigned_canonical": "{\"body\":{\"cmd_id\":\"c0ffee00-1111-4222-8333-444455556666\",\"message\":\"Volume 50.\",\"result\":\"ok\",\"t\":\"ack\"},\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"kind\":\"command_ack\",\"ts\":\"2026-11-30T09:20:05Z\"}",
+      "signing_input_hex": "736c696e676261672f6465766963652d7265706f72742f76310a7b22626f6479223a7b22636d645f6964223a2263306666656530302d313131312d343232322d383333332d343434343535353536363636222c226d657373616765223a22566f6c756d652035302e222c22726573756c74223a226f6b222c2274223a2261636b227d2c226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c226b696e64223a22636f6d6d616e645f61636b222c227473223a22323032362d31312d33305430393a32303a30355a227d",
+      "signature": "iqX_hTx7i-bfXaHyB4L25OUBS3bPEi8TJOtYeMUsgeoxHCRJZhdqMWGHySeyIyNTLRZIYf7jUGK7pn3ADzKuBw"
+    },
+    {
+      "domain": "slingbag/device-report/v1",
+      "signed_by": "device",
+      "message": {
+        "body": {
+          "errors": [
+            "Volume moet tussen 0 en 100 liggen."
+          ],
+          "result": "geweigerd",
+          "t": "settings_result",
+          "version": 42
+        },
+        "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+        "kind": "settings_result",
+        "signature": "fWu7Ur2NPQ2hipkOhHYcl91mcVdcOgmAOIjS5JFoRo318JnGgPTVcQPpyjouxpOQ9ALO7V1QrNYHlHroUyIPCQ",
+        "ts": "2026-11-30T09:16:00Z"
+      },
+      "unsigned_canonical": "{\"body\":{\"errors\":[\"Volume moet tussen 0 en 100 liggen.\"],\"result\":\"geweigerd\",\"t\":\"settings_result\",\"version\":42},\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"kind\":\"settings_result\",\"ts\":\"2026-11-30T09:16:00Z\"}",
+      "signing_input_hex": "736c696e676261672f6465766963652d7265706f72742f76310a7b22626f6479223a7b226572726f7273223a5b22566f6c756d65206d6f65742074757373656e203020656e20313030206c696767656e2e225d2c22726573756c74223a22676577656967657264222c2274223a2273657474696e67735f726573756c74222c2276657273696f6e223a34327d2c226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c226b696e64223a2273657474696e67735f726573756c74222c227473223a22323032362d31312d33305430393a31363a30305a227d",
+      "signature": "fWu7Ur2NPQ2hipkOhHYcl91mcVdcOgmAOIjS5JFoRo318JnGgPTVcQPpyjouxpOQ9ALO7V1QrNYHlHroUyIPCQ"
+    },
+    {
+      "domain": "slingbag/device-report/v1",
+      "signed_by": "device",
+      "message": {
+        "body": {
+          "activiteit": "koffie",
+          "fout": null,
+          "hulp_fase": null,
+          "lamp": "aan",
+          "profiel": "standaard",
+          "sessie": "s-8f2a",
+          "settings_version": 42,
+          "software": "0.6.0",
+          "speaker_verbonden": true,
+          "stap": 2,
+          "stappen": 4,
+          "t": "status",
+          "toestand": "begeleiding",
+          "ts": "2026-11-30T10:31:02+01:00",
+          "volume": 60,
+          "waarschuwingen": []
+        },
+        "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+        "kind": "status",
+        "signature": "HpFSJ1cVUXkBm47NSNC4nbrwzPxDKiNgRB7Ffq3U7zOiCj58VVgDweRHb3s8hoZekLVVn_SsYJ1y9PY_uOvcCw",
+        "ts": "2026-11-30T09:31:02Z"
+      },
+      "unsigned_canonical": "{\"body\":{\"activiteit\":\"koffie\",\"fout\":null,\"hulp_fase\":null,\"lamp\":\"aan\",\"profiel\":\"standaard\",\"sessie\":\"s-8f2a\",\"settings_version\":42,\"software\":\"0.6.0\",\"speaker_verbonden\":true,\"stap\":2,\"stappen\":4,\"t\":\"status\",\"toestand\":\"begeleiding\",\"ts\":\"2026-11-30T10:31:02+01:00\",\"volume\":60,\"waarschuwingen\":[]},\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"kind\":\"status\",\"ts\":\"2026-11-30T09:31:02Z\"}",
+      "signing_input_hex": "736c696e676261672f6465766963652d7265706f72742f76310a7b22626f6479223a7b2261637469766974656974223a226b6f66666965222c22666f7574223a6e756c6c2c2268756c705f66617365223a6e756c6c2c226c616d70223a2261616e222c2270726f6669656c223a227374616e6461617264222c22736573736965223a22732d38663261222c2273657474696e67735f76657273696f6e223a34322c22736f667477617265223a22302e362e30222c22737065616b65725f766572626f6e64656e223a747275652c2273746170223a322c227374617070656e223a342c2274223a22737461747573222c22746f657374616e64223a22626567656c656964696e67222c227473223a22323032362d31312d33305431303a33313a30322b30313a3030222c22766f6c756d65223a36302c22776161727363687577696e67656e223a5b5d7d2c226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c226b696e64223a22737461747573222c227473223a22323032362d31312d33305430393a33313a30325a227d",
+      "signature": "HpFSJ1cVUXkBm47NSNC4nbrwzPxDKiNgRB7Ffq3U7zOiCj58VVgDweRHb3s8hoZekLVVn_SsYJ1y9PY_uOvcCw"
+    }
+  ]
 }

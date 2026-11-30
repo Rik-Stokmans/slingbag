@@ -20,6 +20,19 @@ const (
 	TestClientID   = "7c3e9a10-2f4b-4c6d-8e0f-1a2b3c4d5e6f"
 )
 
+// TestDeviceReports zijn de rapporten (nog zonder handtekening) zoals de Pi ze met
+// slingbag/cloud/protocol.py:device_report maakt: een opdrachtbevestiging, een geweigerd
+// instellingenpakket en een status. De body is het bericht zoals de Pi het via bluetooth of de
+// WebSocket zou sturen, inclusief het veld "t".
+var TestDeviceReports = []DeviceReport{
+	{DeviceID: TestDeviceID, Kind: ReportCommandAck, TS: "2026-11-30T09:20:05Z",
+		Body: json.RawMessage(`{"t":"ack","cmd_id":"c0ffee00-1111-4222-8333-444455556666","result":"ok","message":"Volume 50."}`)},
+	{DeviceID: TestDeviceID, Kind: ReportSettingsResult, TS: "2026-11-30T09:16:00Z",
+		Body: json.RawMessage(`{"t":"settings_result","version":42,"result":"geweigerd","errors":["Volume moet tussen 0 en 100 liggen."]}`)},
+	{DeviceID: TestDeviceID, Kind: ReportStatus, TS: "2026-11-30T09:31:02Z",
+		Body: json.RawMessage(`{"t":"status","ts":"2026-11-30T10:31:02+01:00","toestand":"begeleiding","activiteit":"koffie","stap":2,"stappen":4,"sessie":"s-8f2a","profiel":"standaard","volume":60,"lamp":"aan","fout":null,"hulp_fase":null,"speaker_verbonden":true,"software":"0.6.0","settings_version":42,"waarschuwingen":[]}`)},
+}
+
 func mustHex(s string) []byte {
 	b, err := hex.DecodeString(s)
 	if err != nil {
@@ -45,6 +58,9 @@ type TestVectors struct {
 	EventBatch      SignedVec         `json:"event_batch"`
 	RelayToken      SignedVec         `json:"relay_token"`
 	DeviceReport    SignedVec         `json:"device_report"`
+	// DeviceReports zijn de drie soorten rapport precies zoals de Pi ze maakt (body met "t", zoals
+	// over bluetooth en de WebSocket); zo testen Go en Python tegen dezelfde bytes.
+	DeviceReports []SignedVec `json:"device_reports"`
 }
 
 // KeyVec beschrijft een testsleutel.
@@ -334,6 +350,17 @@ func BuildTestVectors() (TestVectors, error) {
 	}
 	if v.DeviceReport, err = signedVec(DomainDeviceReport, "device", report); err != nil {
 		return v, err
+	}
+	for _, r := range TestDeviceReports {
+		signed, err := SignDeviceReport(device, r)
+		if err != nil {
+			return v, err
+		}
+		sv, err := signedVec(DomainDeviceReport, "device", signed)
+		if err != nil {
+			return v, err
+		}
+		v.DeviceReports = append(v.DeviceReports, sv)
 	}
 	return v, nil
 }

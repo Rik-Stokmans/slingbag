@@ -291,6 +291,23 @@ func TestVectorsIndependently(t *testing.T) {
 	if r, err := VerifyDeviceReport(device, v.DeviceReport.Message, TestDeviceID, ReportSettingsResult); err != nil || r.TS == "" {
 		t.Errorf("apparaatrapport: %v", err)
 	}
+	if len(v.DeviceReports) != len(ReportKinds) {
+		t.Fatalf("device_reports: %d vectoren, verwacht %d", len(v.DeviceReports), len(ReportKinds))
+	}
+	seen := map[string]bool{}
+	for _, sv := range v.DeviceReports {
+		check("device_reports", sv, device)
+		r, err := VerifyDeviceReport(device, sv.Message, TestDeviceID, "")
+		if err != nil {
+			t.Errorf("device_reports %s: %v", r.Kind, err)
+		}
+		seen[r.Kind] = true
+	}
+	for _, k := range ReportKinds {
+		if !seen[k] {
+			t.Errorf("device_reports mist soort %q", k)
+		}
+	}
 
 	keys := KeySet{TestCloudKeyID: cloud}
 	if _, err := VerifySettings(keys, v.Settings.Message, TestDeviceID, 41); err != nil {
