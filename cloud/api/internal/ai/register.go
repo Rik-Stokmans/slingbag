@@ -6,8 +6,8 @@ import (
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/app"
 )
 
-// Register zet de routes van dit pakket op mux. Nog leeg: zie doc.go voor wat er moet komen.
+// Register zet de routes van dit pakket op mux: de AI-gateway voor apparaten en de
+// AI-instellingen en kosten voor medewerkers.
 func Register(mux *http.ServeMux, d *app.Deps) {
-	_ = mux
-	_ = d
+	NewService(d, nil).Routes(mux, d)
 }
