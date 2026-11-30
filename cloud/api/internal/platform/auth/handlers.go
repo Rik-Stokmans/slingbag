@@ -115,6 +115,10 @@ func DevLogin(ctx context.Context, pool *pgxpool.Pool, req DevLoginRequest, requ
 	}
 
 	subject := req.Email
+	// Openstaande uitnodigingen voor dit e-mailadres eerst koppelen, net als bij een OIDC-login.
+	if _, err := ClaimInvitations(ctx, pool, DevIssuerName, subject, req.Email); err != nil {
+		return Identity{}, err
+	}
 	var userID string
 	// Bestaat de medewerker al (in welke organisatie dan ook)?
 	if err := pool.QueryRow(ctx, `SELECT user_id::text FROM slingbag_find_memberships($1, $2) LIMIT 1`,

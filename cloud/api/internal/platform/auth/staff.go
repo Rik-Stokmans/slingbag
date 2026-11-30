@@ -86,8 +86,35 @@ type MembershipSource interface {
 	Memberships(ctx context.Context, issuer, subject string) ([]Membership, error)
 }
 
+// InvitationClaimer koppelt openstaande uitnodigingen (op e-mailadres) aan een OIDC-identiteit.
+// Een MembershipSource die dit ook implementeert, wordt bij elke login gebruikt om nieuwe
+// uitnodigingen op te pakken voordat de lidmaatschappen worden opgezocht.
+type InvitationClaimer interface {
+	ClaimInvitations(ctx context.Context, issuer, subject, email string) (int, error)
+}
+
+// InviteIssuer staat als oidc_issuer in users zolang een medewerker alleen is uitgenodigd.
+const InviteIssuer = "uitnodiging"
+
 // DBMemberships zoekt lidmaatschappen via de databasefunctie slingbag_find_memberships.
 type DBMemberships struct{ Pool *pgxpool.Pool }
+
+// ClaimInvitations implementeert InvitationClaimer met slingbag_claim_invitations.
+func (m DBMemberships) ClaimInvitations(ctx context.Context, issuer, subject, email string) (int, error) {
+	return ClaimInvitations(ctx, m.Pool, issuer, subject, email)
+}
+
+// Querier is wat ClaimInvitations nodig heeft: een pool, verbinding of transactie.
+type Querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// ClaimInvitations roept slingbag_claim_invitations aan en geeft het aantal gekoppelde lidmaatschappen.
+func ClaimInvitations(ctx context.Context, q Querier, issuer, subject, email string) (int, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT slingbag_claim_invitations($1, $2, $3)`, issuer, subject, email).Scan(&n)
+	return n, err
+}
 
 // Memberships implementeert MembershipSource.
 func (m DBMemberships) Memberships(ctx context.Context, issuer, subject string) ([]Membership, error) {
@@ -123,10 +150,13 @@ func (s *StaffAuthenticator) Authenticate(ctx context.Context, token, orgHint st
 			return Identity{}, fmt.Errorf("%w: ontwikkeltokens zijn uitgeschakeld", ErrInvalidToken)
 		}
 		id, err := s.Dev.Verify(token)
-		if err == nil && orgHint != "" && orgHint != id.OrgID {
+		if err != nil {
+			return Identity{}, err
+		}
+		if orgHint != "" && orgHint != id.OrgID {
 			return Identity{}, ErrNoMembership
 		}
-		return id, err
+		return s.checkDevMembership(ctx, id)
 	}
 	if s.OIDC == nil {
 		return Identity{}, fmt.Errorf("%w: OIDC is niet ingesteld", ErrInvalidToken)
@@ -138,6 +168,11 @@ func (s *StaffAuthenticator) Authenticate(ctx context.Context, token, orgHint st
 	if s.Memberships == nil {
 		return Identity{}, errors.New("auth: geen bron voor lidmaatschappen")
 	}
+	if c, ok := s.Memberships.(InvitationClaimer); ok && claims.Email != "" && claims.EmailVerified {
+		if _, err := c.ClaimInvitations(ctx, claims.Issuer, claims.Subject, claims.Email); err != nil {
+			return Identity{}, err
+		}
+	}
 	list, err := s.Memberships.Memberships(ctx, claims.Issuer, claims.Subject)
 	if err != nil {
 		return Identity{}, err
@@ -148,6 +183,27 @@ func (s *StaffAuthenticator) Authenticate(ctx context.Context, token, orgHint st
 	}
 	return Identity{Kind: KindStaff, UserID: ms.UserID, OrgID: ms.OrgID, Role: ms.Role,
 		Email: claims.Email, Name: claims.Name}, nil
+}
+
+// checkDevMembership controleert een ontwikkeltoken tegen de database (als er een bron is):
+// het lidmaatschap moet nog bestaan en de rol komt uit de database, zodat een gewijzigde rol of
+// een verwijderde medewerker meteen geldt, net als bij OIDC. Het subject van een
+// ontwikkelgebruiker in users is zijn e-mailadres.
+func (s *StaffAuthenticator) checkDevMembership(ctx context.Context, id Identity) (Identity, error) {
+	if s.Memberships == nil {
+		return id, nil
+	}
+	list, err := s.Memberships.Memberships(ctx, DevIssuerName, id.Email)
+	if err != nil {
+		return Identity{}, err
+	}
+	for _, m := range list {
+		if m.OrgID == id.OrgID && m.UserID == id.UserID {
+			id.Role = m.Role
+			return id, nil
+		}
+	}
+	return Identity{}, ErrNoMembership
 }
 
 func chooseMembership(list []Membership, orgHint string) (Membership, error) {

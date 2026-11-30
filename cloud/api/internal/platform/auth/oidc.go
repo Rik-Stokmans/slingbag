@@ -23,6 +23,9 @@ type OIDCClaims struct {
 	Subject string
 	Email   string
 	Name    string
+	// EmailVerified is false als de aanbieder email_verified=false meldt; ontbreekt de claim,
+	// dan geldt het e-mailadres als geverifieerd (Entra External ID verifieert e-mail bij aanmelden).
+	EmailVerified bool
 }
 
 // OIDCVerifier controleert JWT's van een OIDC-aanbieder (Entra External ID) met diens JWKS.
@@ -77,6 +80,10 @@ func (v *OIDCVerifier) Verify(ctx context.Context, token string) (OIDCClaims, er
 		}
 	}
 	out.Name, _ = claims["name"].(string)
+	out.EmailVerified = true
+	if v, ok := claims["email_verified"].(bool); ok && !v {
+		out.EmailVerified = false
+	}
 	return out, nil
 }
 
