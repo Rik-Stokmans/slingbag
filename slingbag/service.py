@@ -97,7 +97,7 @@ class SlingbagService:
 
     # --- levenscyclus ------------------------------------------------------------
 
-    def start(self) -> None:
+    def start(self, cloud: bool = True) -> None:
         self.audio.set_output(self.config_store.get()["speaker"])
         self.audio.set_volume(self.config_store.get()["volume"])
         self.panel.set_mode(self.config_store.get()["lampje"])
@@ -106,7 +106,8 @@ class SlingbagService:
         self.prepare_fillers()
         self.logbook.write(self.clock.now(), "", "opgestart", "rust", detail=f"versie {__version__}")
         self._thread.start()
-        self.start_cloud()
+        if cloud:
+            self.start_cloud()
 
     def start_cloud(self) -> None:
         """Start de syncthread, de WebSocket (als ``websockets`` er is) en bluetooth (als ``bless`` er is)."""

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2f5d50">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <title>Slingbag koppelen</title>
+  <style>
+    body { padding-bottom: 24px; }
+    .stap { font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <h1>Slingbag koppelen</h1>
+    <span id="naam" class="pill"></span>
+  </header>
+  <main>
+    <div class="card">
+      <p>Met deze pagina zet je de slingbag de eerste keer op: je kiest de wifi van thuis en vult de koppelcode in die je in de web-app van de zorgorganisatie hebt gemaakt.</p>
+      <p id="modus" class="muted small"></p>
+    </div>
+    <form id="formulier" class="card">
+      <h2>Wifi van thuis</h2>
+      <label>Netwerknaam<input id="ssid" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label>Wachtwoord<input id="wachtwoord" type="password" autocomplete="off"></label>
+      <p class="muted small">Laat de netwerknaam leeg als de slingbag al verbinding heeft. Het wachtwoord bewaart de slingbag alleen in de wifi-instellingen, niet in een logboek.</p>
+      <h2>Koppelcode</h2>
+      <label>Code (8 tekens, zoals K7QM-4R9X)<input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="11"></label>
+      <button class="primary wide" type="submit">Verbinden en koppelen</button>
+    </form>
+    <div class="card">
+      <h2>Voortgang</h2>
+      <p id="voortgang" class="stap">Nog niet gestart.</p>
+      <p id="toelichting" class="muted small">Zodra de slingbag met de thuiswifi verbindt, verdwijnt het netwerk "Slingbag". Verbind je telefoon dan weer met je eigen wifi en ga terug naar de web-app; daar zie je of de slingbag gekoppeld is.</p>
+    </div>
+  </main>
+  <script>
+    const STAGES = {
+      wifi_verbinden: "Verbinden met de wifi…",
+      wifi_ok: "Verbonden met de wifi.",
+      wifi_fout: "Verbinden met de wifi is niet gelukt.",
+      koppelen: "Koppelen met de cloud…",
+      gekoppeld: "De slingbag is gekoppeld.",
+      koppelen_fout: "Koppelen is niet gelukt.",
+    };
+    const $ = (s) => document.querySelector(s);
+
+    async function refresh() {
+      try {
+        const res = await fetch("/api/cloud/setup");
+        const data = await res.json();
+        $("#naam").textContent = data.naam || "";
+        $("#modus").textContent = data.koppelmodus
+          ? "De slingbag staat in de koppelmodus."
+          : "De slingbag staat niet in de koppelmodus. Houd op de slingbag geel en blauw samen 5 seconden vast en probeer het opnieuw.";
+        if (data.stage) {
+          $("#voortgang").textContent = STAGES[data.stage] || data.stage;
+          $("#toelichting").textContent = data.message || $("#toelichting").textContent;
+        }
+      } catch {
+        $("#voortgang").textContent = "Geen verbinding met de slingbag. Is je telefoon nog met het netwerk Slingbag verbonden?";
+      }
+    }
+
+    $("#formulier").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const ssid = $("#ssid").value.trim();
+      const code = $("#code").value.trim();
+      const body = {
+        wifi: ssid ? { ssid, password: $("#wachtwoord").value || null } : null,
+        claim_code: code || null,
+      };
+      $("#voortgang").textContent = "Versturen…";
+      try {
+        const res = await fetch("/api/cloud/setup", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) $("#voortgang").textContent = data.fout || `Fout ${res.status}`;
+      } catch {
+        $("#voortgang").textContent = "De verbinding met de slingbag is weggevallen. Dat is normaal als hij nu met je thuiswifi verbindt.";
+      }
+      $("#wachtwoord").value = "";
+    });
+
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>
