@@ -478,7 +478,7 @@ paths:
         - $ref: "#/components/parameters/OrgHeader"
         - { name: location_id, in: query, schema: { type: string, format: uuid } }
         - { name: include_archived, in: query, schema: { type: boolean, default: false } }
-        - { name: q, in: query, description: Zoek op code of naam., schema: { type: string, maxLength: 60 } }
+        - { name: q, in: query, description: "Zoek op code of naam.", schema: { type: string, maxLength: 60 } }
       responses:
         "200":
           description: Cliënten.
@@ -1168,7 +1168,7 @@ paths:
         Browsers kunnen geen Authorization-header meesturen bij een WebSocket: geef het token als
         tweede subprotocol (`slingbag.v1`, `bearer.<token>`).
       parameters:
-        - { name: device_id, in: query, description: Alleen dit apparaat volgen., schema: { type: string, format: uuid } }
+        - { name: device_id, in: query, description: "Alleen dit apparaat volgen.", schema: { type: string, format: uuid } }
       responses:
         "101": { description: Overgeschakeld naar WebSocket. }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -1443,7 +1443,7 @@ paths:
                   type: object
                   required: [data, format]
                   properties:
-                    data: { type: string, contentEncoding: base64, description: Audio, hooguit 60 seconden. }
+                    data: { type: string, contentEncoding: base64, description: "Audio, hooguit 60 seconden." }
                     format: { type: string, enum: [wav] }
                 language: { type: string, enum: [nl, en], default: nl }
       responses:
@@ -1623,9 +1623,9 @@ components:
     LocationId: { name: locationId, in: path, required: true, schema: { type: string, format: uuid } }
     UserId: { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
     Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
-    Cursor: { name: cursor, in: query, description: Waarde van next_cursor uit het vorige antwoord., schema: { type: string } }
-    From: { name: from, in: query, description: Begin (inclusief)., schema: { type: string, format: date-time } }
-    To: { name: to, in: query, description: Einde (exclusief)., schema: { type: string, format: date-time } }
+    Cursor: { name: cursor, in: query, description: "Waarde van next_cursor uit het vorige antwoord.", schema: { type: string } }
+    From: { name: from, in: query, description: "Begin (inclusief).", schema: { type: string, format: date-time } }
+    To: { name: to, in: query, description: "Einde (exclusief).", schema: { type: string, format: date-time } }
 
   responses:
     BadRequest:
@@ -1702,7 +1702,7 @@ components:
       properties:
         key_id: { type: string }
         alg: { type: string, const: Ed25519 }
-        public_key: { type: string, description: base64url zonder opvulling, 32 bytes. }
+        public_key: { type: string, description: "base64url zonder opvulling, 32 bytes." }
         fingerprint: { type: string, pattern: "^[0-9a-f]{16}$" }
         current: { type: boolean }
 
@@ -1962,7 +1962,7 @@ components:
       required: [id, code, display_name, language, volume, led_mode, timing, help_profile, caretaker, help_settings, created_at]
       properties:
         id: { type: string, format: uuid }
-        code: { type: string, description: Pseudoniem, bijv. C-0042. }
+        code: { type: string, description: "Pseudoniem, bijv. C-0042." }
         display_name: { type: string }
         location_id: { type: [string, "null"], format: uuid }
         language: { $ref: "#/components/schemas/Language" }
@@ -2111,8 +2111,8 @@ components:
       required: [code, public_key, device_info, proof]
       additionalProperties: false
       properties:
-        code: { type: string, description: Mag met streepje, spaties of kleine letters. }
-        public_key: { type: string, description: Ed25519, base64url zonder opvulling (32 bytes). }
+        code: { type: string, description: "Mag met streepje, spaties of kleine letters." }
+        public_key: { type: string, description: "Ed25519, base64url zonder opvulling (32 bytes)." }
         device_info:
           type: object
           properties:
@@ -2134,7 +2134,7 @@ components:
       required: [device_id, nonce, expires_at, key_id, signature]
       properties:
         device_id: { type: string, format: uuid }
-        nonce: { type: string, description: 32 willekeurige bytes, base64url. }
+        nonce: { type: string, description: "32 willekeurige bytes, base64url." }
         expires_at: { type: string, description: "UTC, formaat 2026-11-30T09:01:00Z." }
         key_id: { type: string }
         signature: { type: string }
@@ -2290,7 +2290,7 @@ components:
       required: [seq, ts, type]
       additionalProperties: false
       properties:
-        seq: { type: integer, minimum: 1, description: Oplopend per apparaat, nooit hergebruikt. }
+        seq: { type: integer, minimum: 1, description: "Oplopend per apparaat, nooit hergebruikt." }
         ts: { type: string, format: date-time, description: Lokale tijd met offset. }
         type: { $ref: "#/components/schemas/EventType" }
         session: { type: string, maxLength: 40 }
@@ -2397,8 +2397,6 @@ components:
           properties:
             command: { const: stop }
             args: { type: object, additionalProperties: false }
-      discriminator:
-        propertyName: command
     CommandToken:
       type: object
       description: Ondertekend met de cloudsleutel, domein slingbag/command/v1.
@@ -2517,7 +2515,7 @@ components:
       required: [kind, text, evidence]
       properties:
         kind: { type: string, enum: [meer, minder, nieuw, aandacht, positief] }
-        text: { type: string, description: Een signaal in gewone taal, geen diagnose. }
+        text: { type: string, description: "Een signaal in gewone taal, geen diagnose." }
         evidence: { type: array, items: { type: string }, description: Cijfers waarop het signaal rust. }
     Digest:
       type: object
@@ -2578,7 +2576,7 @@ components:
           type: object
           properties:
             type: { type: string, enum: [json_object, text] }
-        session: { type: string, maxLength: 40, description: Gesprekscode op de Pi, alleen voor de kostenregistratie. }
+        session: { type: string, maxLength: 40, description: "Gesprekscode op de Pi, alleen voor de kostenregistratie." }
     Fillers:
       type: object
       required: [version, phrases]
@@ -2590,7 +2588,7 @@ components:
           properties:
             nl: { type: array, items: { type: string, maxLength: 80 } }
             en: { type: array, items: { type: string, maxLength: 80 } }
-        delay_ms: { type: integer, description: Na zoveel ms zonder antwoord een vulzin spelen., default: 1200 }
+        delay_ms: { type: integer, description: "Na zoveel ms zonder antwoord een vulzin spelen.", default: 1200 }
     AiModelChoice:
       type: string
       pattern: "^[a-z0-9~][a-z0-9._~:/-]{2,99}$"

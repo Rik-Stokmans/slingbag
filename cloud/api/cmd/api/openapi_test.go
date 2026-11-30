@@ -112,6 +112,30 @@ func TestOpenAPIContract(t *testing.T) {
 	if len(refs) < 100 {
 		t.Errorf("verdacht weinig $ref's: %d", len(refs))
 	}
+
+	// Een komma in een niet-gequote beschrijving binnen { … } maakt van de rest een nieuwe sleutel.
+	// Sleutels met een spatie zijn daarom bijna altijd een vergissing.
+	var odd []string
+	collectOddKeys(spec, "", &odd)
+	for _, k := range odd {
+		t.Errorf("verdachte sleutel (vergeten aanhalingstekens?): %s", k)
+	}
+}
+
+func collectOddKeys(v any, path string, out *[]string) {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, val := range t {
+			if strings.Contains(k, " ") || strings.HasSuffix(k, ".") {
+				*out = append(*out, path+"/"+k)
+			}
+			collectOddKeys(val, path+"/"+k, out)
+		}
+	case []any:
+		for _, item := range t {
+			collectOddKeys(item, path, out)
+		}
+	}
 }
 
 // TestOpenAPICoversRegisteredRoutes controleert dat de routes die cmd/api en auth al
