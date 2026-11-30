@@ -276,6 +276,10 @@ func mergeSteps(base, own, theirs []templates.Step, preferTemplate bool) ([]temp
 				}
 			}
 		default:
+			if out, ok := refine(c); ok {
+				merged = append(merged, out...)
+				continue
+			}
 			conflicts = append(conflicts, stepConflict(c.oStart, c.o, c.a, c.b, byKey))
 			if preferTemplate {
 				merged = append(merged, c.b...)
@@ -289,6 +293,49 @@ func mergeSteps(base, own, theirs []templates.Step, preferTemplate bool) ([]temp
 		out[i] = byKey[k]
 	}
 	return out, conflicts
+}
+
+// refine probeert een onstabiel blok toch samen te voegen als één kant de stappen alleen ter
+// plekke heeft veranderd (zelfde aantal als de basis) en de andere kant stappen heeft toegevoegd
+// of weggehaald. Voorbeeld: de cliënt voegt na de laatste stap een stap toe en het sjabloon
+// verandert de tekst van die laatste stap; dan komen beide wijzigingen in het resultaat.
+// Raakt de ene kant een stap die de andere kant heeft weggehaald of vervangen, dan lukt het niet.
+func refine(c chunk) ([]string, bool) {
+	switch {
+	case len(c.b) == len(c.o):
+		return applyInPlace(c.o, c.a, c.b)
+	case len(c.a) == len(c.o):
+		return applyInPlace(c.o, c.b, c.a)
+	}
+	return nil, false
+}
+
+// applyInPlace loopt door changed (stappen toegevoegd of weggehaald t.o.v. base) en vervangt
+// elke ongewijzigde basisstap door de versie uit inPlace (zelfde posities als base).
+func applyInPlace(base, changed, inPlace []string) ([]string, bool) {
+	m := lcsMatch(base, changed)
+	kept := make([]bool, len(base))
+	pos := map[int]int{} // index in changed -> index in base
+	for i, j := range m {
+		if j >= 0 {
+			kept[i] = true
+			pos[j] = i
+		}
+	}
+	for i := range base {
+		if !kept[i] && inPlace[i] != base[i] {
+			return nil, false // weggehaald of vervangen door de ene kant, veranderd door de andere
+		}
+	}
+	out := make([]string, 0, len(changed))
+	for j, s := range changed {
+		if i, ok := pos[j]; ok {
+			out = append(out, inPlace[i])
+		} else {
+			out = append(out, s)
+		}
+	}
+	return out, true
 }
 
 func stepConflict(start int, o, a, b []string, byKey map[string]templates.Step) Conflict {
