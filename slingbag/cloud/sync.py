@@ -178,11 +178,23 @@ class CloudSync:
                     delay = backoff_delay(self._failures)
                     self._set_error(str(exc))
                     log.info("Synchroniseren mislukt (%s); opnieuw over %.0f s.", exc, delay)
-            woke = self._wake.wait(delay)
+            self._sleep(delay)
+
+    def _sleep(self, delay: float) -> None:
+        """Wacht tot de volgende ronde. Een nieuwe gebeurtenis maakt wakker, behalve tijdens het
+        terugvallen na een fout (dan telt de oplopende wachttijd); ``sync_now`` maakt altijd wakker."""
+        deadline = time.monotonic() + delay
+        while not self._stopping.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            woke = self._wake.wait(remaining)
             self._wake.clear()
-            if woke and self._events_waiting and not self._force_settings and not self._stopping.is_set():
-                # Even wachten, zodat een reeks knopdrukken samen in één batch gaat.
-                self._stopping.wait(EVENT_DEBOUNCE_S)
+            if woke and (self._force_settings or self._failures == 0):
+                break
+        if self._events_waiting and not self._force_settings:
+            # Even wachten, zodat een reeks knopdrukken samen in één batch gaat.
+            self._stopping.wait(EVENT_DEBOUNCE_S)
 
     def cycle(self) -> float:
         """Eén ronde: instellingen (als het tijd is), samenvattingen en gebeurtenissen. Geeft de wachttijd."""

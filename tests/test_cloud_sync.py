@@ -227,6 +227,28 @@ def test_offline_eerst_met_oplopende_wachttijd(env):
     assert 1.6 <= backoff_delay(1, rand=lambda: 0.0) and backoff_delay(1, rand=lambda: 1.0) <= 2.41
 
 
+def test_wachten_na_een_fout_wordt_niet_onderbroken_door_gebeurtenissen(env):
+    import time
+
+    sync = env.sync
+    sync._failures, sync._force_settings, sync._events_waiting = 3, False, False
+    sync._wake.set()  # zoals na een nieuwe logboekregel
+    began = time.monotonic()
+    sync._sleep(0.3)
+    assert time.monotonic() - began >= 0.29
+    # Zonder fout maakt een gebeurtenis wel meteen wakker; "nu synchroniseren" altijd.
+    sync._failures = 0
+    sync._wake.set()
+    began = time.monotonic()
+    sync._sleep(5)
+    assert time.monotonic() - began < 1
+    sync._failures = 3
+    threading.Timer(0.05, sync.sync_now).start()
+    began = time.monotonic()
+    sync._sleep(5)
+    assert time.monotonic() - began < 1 and sync._failures == 0
+
+
 def test_seq_wordt_nooit_hergebruikt(env):
     store = env.sync.store
     device_id = pair(env)
