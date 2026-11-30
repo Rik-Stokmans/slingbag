@@ -108,7 +108,11 @@ export function BluetoothProvider({ children, requestLink, createDemoLink, suppo
 
   const refreshInfo = useCallback(async () => {
     if (!conn) return;
-    setInfo({ ...(await conn.refreshInfo()) });
+    try {
+      setInfo({ ...(await conn.refreshInfo()) });
+    } catch (err) {
+      setError(`De slingbag gaf geen nieuwe informatie: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }, [conn]);
 
   const value = useMemo<BluetoothState>(

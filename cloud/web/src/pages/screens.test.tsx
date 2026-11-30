@@ -228,6 +228,35 @@ describe("Bluetooth", () => {
   });
 });
 
+describe("Eerste installatie via Bluetooth", () => {
+  it("stelt wifi in en koppelt een nieuwe slingbag met een koppelcode", async () => {
+    const user = userEvent.setup();
+    renderApp("/apparaten/bluetooth", "begeleider", {
+      bluetooth: { support: { ok: true }, createDemoLink: (kind) => createDemoSlingbag(kind, 0) },
+    });
+    await user.click(await screen.findByRole("button", { name: "Demo: nieuwe slingbag in koppelmodus" }));
+    expect(await screen.findByRole("heading", { name: "Eerste installatie" })).toBeInTheDocument();
+
+    // Koppelcode maken voor Joop vanuit hetzelfde scherm.
+    await user.click(screen.getByText("Nog geen koppelcode? Maak er hier een"));
+    await user.selectOptions(screen.getByLabelText("Cliënt"), ids.clientJoop);
+    await user.click(screen.getByRole("button", { name: "Koppelcode maken" }));
+    await waitFor(() => expect(screen.getByLabelText(/^Koppelcode/)).toHaveValue(db.pairingCodes[0]?.code));
+
+    await user.type(screen.getByLabelText("Wifinetwerk (naam)"), "Thuis");
+    await user.type(screen.getByLabelText("Wifiwachtwoord"), "geheim123");
+    await user.click(screen.getByRole("button", { name: "Installeren" }));
+
+    expect(await screen.findByText(/De slingbag is gekoppeld/)).toBeInTheDocument();
+    const paired = db.devices.find((d) => d.client_id === ids.clientJoop);
+    expect(paired).toBeTruthy();
+    // Het installatieformulier verdwijnt (koppelmodus is uit) en het wachtwoord staat nergens meer.
+    expect(screen.queryByRole("heading", { name: "Eerste installatie" })).not.toBeInTheDocument();
+    expect(document.body.innerHTML).not.toContain("geheim123");
+    expect(await screen.findByRole("heading", { name: "Brug tussen cloud en slingbag" })).toBeInTheDocument();
+  });
+});
+
 describe("Trends", () => {
   it("toont organisatiecijfers met de opmerking dat het signalen zijn en beantwoordt een vraag", async () => {
     const user = userEvent.setup();

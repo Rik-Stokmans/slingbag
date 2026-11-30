@@ -78,6 +78,8 @@ function Connected() {
   const ble = useBluetooth();
   const { canEdit } = usePermissions();
   const info = ble.info!;
+  // Na een gelukte installatie verdwijnt het installatieformulier (koppelmodus is uit); de melding blijft.
+  const [setupDone, setSetupDone] = useState<string | null>(null);
   return (
     <>
       <Section
@@ -115,7 +117,8 @@ function Connected() {
           </p>
         )}
       </Section>
-      {info.koppelmodus && canEdit && <SetupPanel />}
+      {setupDone && <SuccessMessage>{setupDone}</SuccessMessage>}
+      {info.koppelmodus && canEdit && <SetupPanel onDone={setSetupDone} />}
       {info.koppelmodus && !canEdit && <p className="notice">Deze slingbag staat in koppelmodus. Een begeleider of beheerder kan hem installeren.</p>}
       {!info.koppelmodus && !info.gekoppeld && (
         <p className="notice">
@@ -128,7 +131,7 @@ function Connected() {
   );
 }
 
-function SetupPanel() {
+function SetupPanel({ onDone }: { onDone: (message: string) => void }) {
   const ble = useBluetooth();
   const { api } = useAuth();
   const [search] = useSearchParams();
@@ -163,7 +166,9 @@ function SetupPanel() {
     // Het wachtwoord niet langer bewaren dan nodig.
     setPassword("");
     if (result.ok) {
-      setOutcome({ ok: true, message: result.stage === "gekoppeld" ? "Klaar! De slingbag is gekoppeld en haalt nu zijn instellingen op." : "De wifi is ingesteld." });
+      const message = result.stage === "gekoppeld" ? "Klaar! De slingbag is gekoppeld en haalt nu zijn instellingen op." : "De wifi is ingesteld.";
+      setOutcome({ ok: true, message });
+      onDone(message);
       await ble.refreshInfo();
     } else {
       setOutcome({ ok: false, message: result.message });
@@ -252,7 +257,7 @@ function BridgePanel() {
     if (!auto || !canEdit) return;
     let stopped = false;
     void (async () => {
-      await syncSettings();
+      await syncSettings(true);
       if (!stopped) await events.run(() => bridge.syncEvents());
     })();
     const timer = setInterval(() => void events.run(() => bridge.syncEvents()), AUTO_SYNC_MS);
@@ -263,11 +268,15 @@ function BridgePanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auto, canEdit, bridge]);
 
-  async function syncSettings() {
+  /** `automatisch`: geen foutmelding als er nog geen pakket is; dat is dan gewoon de toestand. */
+  async function syncSettings(automatisch = false) {
     setSettingsResult(null);
     const result = await settings.run(async () => {
       const r = await bridge.syncSettings();
-      if (r.status === "geen_pakket") throw new Error("Er staat nog geen instellingenpakket klaar. Verstuur eerst instellingen bij het apparaat.");
+      if (r.status === "geen_pakket") {
+        if (automatisch) return r;
+        throw new Error("Er staat nog geen instellingenpakket klaar. Verstuur eerst instellingen bij het apparaat.");
+      }
       if (r.status === "geweigerd") throw new Error(`De slingbag weigerde versie ${r.version}: ${r.errors.join(" ")}`);
       return r;
     });
