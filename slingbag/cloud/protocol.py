@@ -33,30 +33,12 @@ LOCAL_ONLY = {"versie", "stem", "stem_en", "aandachtsgeluid", "speaker", "tekste
 LOCAL_ONLY_HELP = {"model", "transcriptiemodel", "stemmodel", "stembron", "online_stem", "spreeksnelheid",
                    "denkniveau", "alleen_zdr", "geheugenmodel", "pushmelding"}
 
-# Gesprekssamenvatting: de Pi (0.5.1) gebruikt eigen categorieën en uitkomsten; het protocol (6.4) een
-# vaste lijst voor de cloud. Deze tabellen zetten ze om.
+# Gesprekssamenvatting (6.4): de Pi gebruikt deze waarden zelf ook, al in de prompt voor het model
+# (prompts.py). Er is dus geen omzetting meer; een onbekende waarde wordt "overig" of wordt afgeleid.
 SUMMARY_CATEGORIES = ("activiteit", "orientatie", "herinnering", "gezelschap", "praktisch", "gezondheid",
                       "onrust", "begeleider", "technisch", "overig")
 SUMMARY_OUTCOMES = ("opgelost", "activiteit_gestart", "begeleider_ingeschakeld", "doorverwezen_noodplan",
                     "afgebroken", "niet_begrepen", "technische_fout")
-CATEGORY_MAP = {
-    "taakhulp": "praktisch",
-    "tijd_en_planning": "orientatie",
-    "contact_begeleider": "begeleider",
-    "gezondheid": "gezondheid",
-    "medicatie": "gezondheid",
-    "veiligheid": "gezondheid",
-    "onrust_of_verwarring": "onrust",
-    "gezelschap": "gezelschap",
-    "activiteit": "activiteit",
-    "overig": "overig",
-}
-OUTCOME_MAP = {
-    "geholpen": "opgelost",
-    "doorverwezen_naar_begeleider": "begeleider_ingeschakeld",
-    "activiteit_gestart": "activiteit_gestart",
-    "afgebroken": "afgebroken",
-}
 SUMMARY_TEXT_MAX = 300
 
 COMMANDS = ("volume", "hulp_begeleider", "profiel", "uitnodigen", "stop")
@@ -367,33 +349,45 @@ def _replace_names(text: str, names: dict[str, str]) -> str:
     return text
 
 
+def name_table(user_name: str = "", caretaker_name: str = "") -> dict[str, str]:
+    """Bekende namen (en hun delen van meer dan twee letters) met hun vervanging."""
+    names: dict[str, str] = {}
+    for name, replacement in ((user_name, "de gebruiker"), (caretaker_name, "de begeleider")):
+        if isinstance(name, str) and name.strip():
+            names[name] = replacement
+            for part in name.split():
+                if len(part) > 2:
+                    names.setdefault(part, replacement)
+    return names
+
+
+def scrub_names(text: str, user_name: str = "", caretaker_name: str = "") -> str:
+    """Vervangt de naam van de gebruiker en de begeleider door "de gebruiker" en "de begeleider"."""
+    names = name_table(user_name, caretaker_name)
+    return _replace_names(text, names) if names and text else text
+
+
 def summary_event(item: dict, user_name: str = "", caretaker_name: str = "") -> dict:
     """Een samenvatting uit ``MemoryStore`` als gebeurtenis ``gesprek_samenvatting`` (6.4).
 
     Alleen de vaste velden; nooit gesprekstekst. Bekende namen worden "de gebruiker" en "de begeleider".
+    Categorie en uitkomst zijn al waarden uit het protocol; een onbekende waarde wordt afgeleid.
     """
-    category = CATEGORY_MAP.get(item.get("categorie"), "overig")
+    technical = item.get("einde") in ("geen_ai", "fout")
+    category = item.get("categorie") if item.get("categorie") in SUMMARY_CATEGORIES else "overig"
     misunderstood = _count(item.get("niet_verstaan"))
-    raw_outcome = item.get("uitkomst")
-    if raw_outcome in OUTCOME_MAP:
-        outcome = OUTCOME_MAP[raw_outcome]
-    elif item.get("einde") in ("geen_ai", "fout"):
+    if item.get("uitkomst") in SUMMARY_OUTCOMES:
+        outcome = item["uitkomst"]
+    elif technical:
         outcome = "technische_fout"
     elif misunderstood:
         outcome = "niet_begrepen"
     else:
         outcome = "afgebroken"
-    if item.get("einde") in ("geen_ai", "fout") and category == "overig":
+    if technical and category == "overig":
         category = "technisch"
-    names = {}
-    for name, replacement in ((user_name, "de gebruiker"), (caretaker_name, "de begeleider")):
-        if name and name.strip():
-            names[name] = replacement
-            for part in name.split():
-                if len(part) > 2:
-                    names.setdefault(part, replacement)
     text = " ".join(str(item.get("korte_samenvatting") or "").split())
-    text = _replace_names(text, names)
+    text = scrub_names(text, user_name, caretaker_name)
     if len(text) > SUMMARY_TEXT_MAX:
         text = text[:SUMMARY_TEXT_MAX - 1].rsplit(" ", 1)[0] + "…"
     started = local_iso_from_text(item.get("begin") or "")
@@ -434,6 +428,24 @@ def event_batch(device_id: str, events: list[dict], identity: DeviceIdentity | N
     """Batch (6.1); met ``identity`` ondertekend (verplicht bij relay via de telefoon, 6.3)."""
     batch = {"device_id": device_id, "events": events}
     return identity.signed(DOMAINS["event_batch"], batch) if identity else batch
+
+
+# --- apparaatmeldingen via de telefoon -----------------------------------------------------------
+
+REPORT_KINDS = ("settings_result", "command_ack", "status")
+
+
+def device_report(identity: DeviceIdentity, device_id: str, kind: str, body: dict, now: float) -> dict:
+    """Door de Pi ondertekende melding die de telefoon ongewijzigd doorgeeft (domein ``slingbag/device-report/v1``).
+
+    ``{"device_id", "kind", "body", "ts", "signature"}``: ``kind`` is ``settings_result``, ``command_ack``
+    of ``status``; ``body`` is het bericht zelf (zoals over de WebSocket); ``ts`` is UTC
+    (``2026-11-30T09:15:00Z``). Zo kan de telefoon geen bevestiging of status verzinnen of aanpassen.
+    """
+    if kind not in REPORT_KINDS:
+        raise ValueError(f"onbekende soort melding {kind!r}")
+    report = {"device_id": device_id, "kind": kind, "body": body, "ts": format_utc(now)}
+    return identity.signed(DOMAINS["device_report"], report)
 
 
 # --- status (paragraaf 7.2) -------------------------------------------------------------------

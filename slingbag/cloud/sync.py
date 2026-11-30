@@ -6,7 +6,14 @@ syncthread en de WebSocket) en via de telefoon over Bluetooth gebruiken dezelfde
 * ``apply_package``: een instellingenpakket controleren en toepassen (paragraaf 5.2);
 * ``handle_command``: een opdrachttoken controleren en uitvoeren (paragraaf 7.1);
 * ``relay_batch``: een ondertekende gebeurtenissenbatch voor de telefoon (paragraaf 8.5);
-* ``handle_setup``: wifi en koppelcode bij de eerste installatie (paragraaf 8.5 en 8.7).
+* ``handle_setup``: wifi en koppelcode bij de eerste installatie (paragraaf 8.5 en 8.7);
+* ``report``: een door de Pi ondertekende melding (pakketresultaat, opdrachtbevestiging of status)
+  die de telefoon ongewijzigd doorgeeft.
+
+Koppelen kan alleen in koppelmodus, niet terwijl de slingbag al gekoppeld is, en alleen met een
+cloudadres uit de vertrouwde lijst van de software (``slingbag/cloud_keys.json``). Het adres uit de
+instellingen telt alleen mee als de dienst is gestart met ``--cloud-ontwikkelen`` (of
+``SLINGBAG_CLOUD_ONTWIKKELEN=1``); dat kan de lokale app niet aanzetten.
 
 De telefoon is daarbij alleen een doorgeefluik: wat hij aanlevert gaat door precies dezelfde
 controles als wat de Pi zelf van de cloud haalt.
@@ -19,12 +26,14 @@ gebeurtenislus van de service wacht nooit op het netwerk: opdrachten worden met
 
 from __future__ import annotations
 
+import json
 import logging
 import random
 import shutil
 import subprocess
 import threading
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -33,11 +42,13 @@ from .. import __version__
 from ..config import ConfigError, validate
 from . import ed25519
 from .client import CloudClient, CloudError, CloudHTTPError, CloudOffline, DeviceRevoked, NotPaired
-from .identity import DeviceIdentity, TrustStore
-from .protocol import (MAX_BATCH_BYTES, MAX_BATCH_EVENTS, ProtocolError, check_claim_result, event_batch,
-                       local_iso, local_iso_from_text, logbook_event, merge_payload, pairing_claim, parse_utc,
-                       status_message, summary_event, verify_command, verify_package, verify_relay_token)
-from .store import CloudStore
+from .canonical import DOMAINS
+from .identity import DeviceIdentity, SignatureError, TrustStore
+from .protocol import (MAX_BATCH_BYTES, MAX_BATCH_EVENTS, ProtocolError, check_claim_result, device_report,
+                       event_batch, local_iso, local_iso_from_text, logbook_event, merge_payload, pairing_claim,
+                       parse_utc, scrub_names, status_message, summary_event, verify_command, verify_package,
+                       verify_relay_token)
+from .store import CloudStore, command_keep_s
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +58,10 @@ BACKOFF_MAX_S = 5 * 60
 PAIRING_MODE_S = 10 * 60
 RELAY_MAX_BYTES = 16 * 1024     # logboek via bluetooth: hooguit 16 KiB per batch
 IDLE_WAIT_S = 30
+REJECT_LIMIT = 3                # zo vaak 422 op één gebeurtenis, dan gaat ze in quarantaine
+TRANSCRIPT_TURN_MAX = 2000      # tekens per beurt in een transcriptie
+TRANSCRIPT_TURNS_MAX = 200      # beurten per transcriptie
+TRANSCRIPT_MAX_BYTES = 120 * 1024  # de cloud neemt hooguit 128 KiB aan
 
 
 def backoff_delay(failures: int, rand: Callable[[], float] = random.random) -> float:
@@ -68,7 +83,11 @@ def ntp_synchronised() -> bool:
 
 
 class WifiManager:
-    """Verbindt met een wifinetwerk via NetworkManager (``nmcli``). Het wachtwoord komt nooit in een log."""
+    """Verbindt met een wifinetwerk via NetworkManager (``nmcli``).
+
+    Het wachtwoord gaat via stdin (``nmcli --ask``), nooit op de opdrachtregel: zo is het niet te zien
+    in ``ps`` of ``/proc/<pid>/cmdline`` en komt het nooit in een log.
+    """
 
     def __init__(self, runner: Callable | None = None):
         self.runner = runner or subprocess.run
@@ -85,9 +104,13 @@ class WifiManager:
             return False, "NetworkManager (nmcli) ontbreekt op deze slingbag."
         cmd = ["nmcli", "--wait", "40", "device", "wifi", "connect", ssid]
         if password:
-            cmd += ["password", password]
+            # nmcli vraagt met --ask zelf om het ontbrekende wachtwoord en leest het van stdin.
+            cmd = ["nmcli", "--ask", *cmd[1:]]
+            io = {"input": password + "\n"}
+        else:
+            io = {"stdin": subprocess.DEVNULL}
         try:
-            result = self.runner(cmd, capture_output=True, text=True, timeout=60)
+            result = self.runner(cmd, capture_output=True, text=True, timeout=60, **io)
         except (OSError, subprocess.TimeoutExpired):
             return False, "Verbinden met de wifi duurde te lang."
         if result.returncode == 0:
@@ -98,10 +121,14 @@ class WifiManager:
 class CloudSync:
     def __init__(self, service, data_dir: Path, settings: Callable[[], dict], transport=None,
                  clock: Callable[[], float] = time.time, clock_synced: Callable[[], bool] = ntp_synchronised,
-                 wifi: WifiManager | None = None, release_keys: Path | None = None):
+                 wifi: WifiManager | None = None, release_keys: Path | None = None, developer: bool = False,
+                 monotonic: Callable[[], float] = time.monotonic):
         self.service = service
         self.settings = settings  # geeft config["cloud"]
         self.clock = clock
+        self.monotonic = monotonic
+        # Ontwikkelmodus: alleen via de opdrachtregel of de omgeving van de dienst, nooit via de app.
+        self.developer = bool(developer)
         self.clock_synced = clock_synced
         self.wifi = wifi or WifiManager()
         self.store = CloudStore(data_dir)
@@ -206,6 +233,7 @@ class CloudSync:
             self.fetch_settings()
         self.collect_summaries()
         self.push_events()
+        self.push_transcripts()
         self._contact_ok()
         # Nog meer in de outbox dan in één ronde past: meteen verder.
         return 1.0 if self.store.pending(int(self.store.get("ack_seq", 0)), 1) else SETTINGS_POLL_S
@@ -223,18 +251,44 @@ class CloudSync:
         pairing = self.store.pairing()
         if pairing:
             return pairing["api_base"]
-        configured = (self.settings().get("api_adres") or "").rstrip("/")
-        return configured or (self.trust.api_bases[0] if self.trust.api_bases else "")
+        allowed = self._allowed_bases()
+        return allowed[0] if allowed else ""
+
+    def _configured_base(self) -> str:
+        return (self.settings().get("api_adres") or "").rstrip("/")
 
     def _allowed_bases(self) -> list[str]:
-        configured = (self.settings().get("api_adres") or "").rstrip("/")
-        return [*self.trust.api_bases, *([configured] if configured else [])]
+        """Cloudadressen waarmee gekoppeld mag worden: de vertrouwde lijst uit de software, en alleen in
+        ontwikkelmodus ook het adres uit de instellingen (dat zet de lokale app, dus zonder die modus niet)."""
+        configured = self._configured_base() if self.developer else ""
+        bases = [*([configured] if configured else []), *self.trust.api_bases]
+        return list(dict.fromkeys(b.rstrip("/") for b in bases if b))
+
+    def check_api_base(self, api_base: str | None) -> str:
+        """Geeft het adres om mee te koppelen, of gooit ``ProtocolError`` als het niet vertrouwd is."""
+        base = (api_base or self.api_base()).rstrip("/")
+        if not base:
+            raise ProtocolError("Deze softwareversie kent nog geen cloudadres. Werk de software bij.",
+                                "niet_toegestaan")
+        if base not in self._allowed_bases():
+            raise ProtocolError("Dit cloudadres staat niet in de vertrouwde lijst van deze slingbag.",
+                                "niet_toegestaan")
+        if not base.startswith(("https://", "http://")):
+            raise ProtocolError("Ongeldig cloudadres.", "niet_toegestaan")
+        return base
+
+    def check_can_pair(self) -> None:
+        """Koppelen mag alleen in koppelmodus en niet terwijl de slingbag al gekoppeld is."""
+        if self.paired():
+            raise ProtocolError("De slingbag is al gekoppeld. Ontkoppel eerst in de lokale app.", "al_gekoppeld")
+        if not self.pairing_mode():
+            raise ProtocolError("Koppelen kan alleen in de koppelmodus.", "niet_toegestaan")
 
     def pairing_mode(self) -> bool:
         return not self.paired() or self.clock() < self._pairing_until
 
     def start_pairing_mode(self) -> None:
-        """Koppelmodus voor 10 minuten (knopgebaar geel + blauw of de knop in de app)."""
+        """Koppelmodus voor 10 minuten (knopgebaar geel + blauw op de slingbag zelf)."""
         self._pairing_until = self.clock() + PAIRING_MODE_S
         self._log_event("koppelmodus", "10 minuten")
 
@@ -242,10 +296,12 @@ class CloudSync:
         return pairing_claim(self.identity, code, __version__)
 
     def pair(self, code: str, api_base: str | None = None) -> dict:
-        """Koppelt rechtstreeks met een koppelcode. Gooit ``ProtocolError`` of ``CloudError``."""
-        base = (api_base or self.api_base()).rstrip("/")
-        if not base.startswith(("https://", "http://")):
-            raise ProtocolError("Stel eerst het adres van de cloud in (Cloud, Ontwikkelen).")
+        """Koppelt rechtstreeks met een koppelcode. Gooit ``ProtocolError`` of ``CloudError``.
+
+        Elke route (lokale app, hotspotpagina, bluetooth) komt hier langs, met dezelfde controles.
+        """
+        self.check_can_pair()
+        base = self.check_api_base(api_base)
         claim = self.claim_message(code)
         result = self.client.claim(base, claim)
         return self._finish_pairing(result, base)
@@ -254,14 +310,16 @@ class CloudSync:
         """Koppelantwoord dat de telefoon heeft doorgegeven (``claim_result`` via bluetooth)."""
         if not self._pending_relay_claim or not self.pairing_mode():
             raise ProtocolError("Er loopt geen koppelverzoek via de telefoon.", "niet_toegestaan")
-        base = self.api_base()
+        self.check_can_pair()
+        base = self.check_api_base(None)
         pairing = self._finish_pairing(result, base)
         self._pending_relay_claim = False
         return pairing
 
     def _finish_pairing(self, result, base: str) -> dict:
-        allowed = [*self._allowed_bases(), base]
-        checked = check_claim_result(result, self.trust, allowed, base)
+        # Het adres waar het verzoek heen ging is al gecontroleerd; een ander adres uit het antwoord
+        # wordt alleen overgenomen als het zelf in de vertrouwde lijst staat (nooit "erbij gezet").
+        checked = check_claim_result(result, self.trust, self._allowed_bases(), base)
         pairing = {**checked, "gekoppeld_op": local_iso(datetime.now())}
         self.client.forget_token()
         self.store.set_pairing(pairing)
@@ -272,15 +330,27 @@ class CloudSync:
             self.live.reconnect()
         return pairing
 
-    def unpair(self) -> None:
-        """Ontkoppelt lokaal. Gebeurtenissen die nog niet verstuurd zijn, vervallen."""
+    def unpair(self) -> bool:
+        """Ontkoppelt. Met internet hoort de cloud het meteen (``POST /v1/device/unpair``); daarna lokaal.
+
+        Gebeurtenissen die nog niet verstuurd zijn, vervallen. Geeft terug of de cloud het weet.
+        """
         if not self.paired():
-            return
-        self._log_event("cloud_ontkoppeld", "")
+            return False
+        told = False
+        if self.enabled() and not self.revoked():
+            try:
+                self.client.unpair()
+                told = True
+            except CloudError as exc:
+                log.info("Cloud niet ingelicht over het ontkoppelen: %s", exc)
+        self._log_event("cloud_ontkoppeld", "cloud ingelicht" if told else "alleen lokaal")
         self.client.forget_token()
         self.store.clear_pairing()
+        self._pending_relay_claim = False
         if self.live:
             self.live.reconnect()
+        return told
 
     # --- instellingen (paragraaf 5) --------------------------------------------------------------
 
@@ -304,7 +374,9 @@ class CloudSync:
     def _send_pending_ack(self) -> None:
         pending = self.store.get("melding_wachtend")
         if pending:
-            self.client.ack_settings(pending["version"], pending["result"], pending.get("errors"))
+            body = {"version": int(pending["version"]), "result": pending["result"],
+                    "errors": [str(e)[:300] for e in (pending.get("errors") or [])[:20]]}
+            self.client.ack_settings(self.report("settings_result", body))
             self.store.set("melding_wachtend", None)
 
     def apply_package(self, package, via: str) -> dict:
@@ -332,6 +404,13 @@ class CloudSync:
                 return {"t": "settings_result", "version": version, "result": "geweigerd",
                         "errors": [str(exc)], "ack": ack}
             ignored: list[str] = []
+            # Toestemming voor transcripties hoort bij het pakket zelf, niet in config.json: zo kan de
+            # lokale app hem niet aanzetten. Alleen precies ``true`` telt.
+            payload = dict(payload)
+            share = payload.pop("transcripten_delen", None) is True
+            if isinstance(payload.get("hulpknop"), dict) and "transcripten_delen" in payload["hulpknop"]:
+                payload["hulpknop"] = dict(payload["hulpknop"])
+                share = payload["hulpknop"].pop("transcripten_delen") is True or share
 
             def change(config: dict) -> None:
                 merged, skipped = merge_payload(config, payload)
@@ -348,6 +427,9 @@ class CloudSync:
                         "errors": exc.errors[:20], "ack": True}
             self.store.set("settings_version", version)
             self.store.set("settings_toegepast_op", local_iso(datetime.now()))
+            if not share and self.store.get("transcripten_delen"):
+                self.store.clear_transcripts()  # toestemming ingetrokken: wat nog wacht, gaat niet meer weg
+            self.store.set("transcripten_delen", share)
             self._seen_issued(parse_utc(package["issued_at"]))
             if ignored:
                 log.warning("Lokale instellingen in het pakket genegeerd: %s", ", ".join(ignored))
@@ -367,6 +449,8 @@ class CloudSync:
         if not self.paired():
             return
         try:
+            # Extra zekerheid: bekende namen gaan nooit mee in de toelichting van een gebeurtenis.
+            detail = scrub_names(str(detail or ""), *self._names())
             self.store.add_event(logbook_event(when, session, event, state, activity, step, detail))
             if event == "samenvatting_bewaard":
                 self.collect_summaries()
@@ -375,6 +459,14 @@ class CloudSync:
             return
         self._events_waiting = True
         self._wake.set()
+
+    def _names(self) -> tuple[str, str]:
+        """(naam van de gebruiker, naam van de begeleider) uit de instellingen."""
+        try:
+            help_cfg = self.service.config_store.get()["hulpknop"]
+            return help_cfg["gebruiker"].get("naam", "") or "", help_cfg["begeleider"].get("naam", "") or ""
+        except (KeyError, TypeError, AttributeError):
+            return "", ""
 
     def _log_event(self, event: str, detail: str) -> None:
         """Iets van de cloudkoppeling in het lokale logboek (en daarmee ook in de outbox)."""
@@ -395,8 +487,7 @@ class CloudSync:
         with self._summary_lock:
             queued = set(self.store.get("samenvattingen_in_outbox", []))
             since = datetime.fromisoformat(local_iso_from_text(pairing.get("gekoppeld_op", ""))).timestamp()
-            help_cfg = self.service.config_store.get()["hulpknop"]
-            names = (help_cfg["gebruiker"].get("naam", ""), help_cfg["begeleider"].get("naam", ""))
+            names = self._names()
             added = 0
             for item in self.service.memory.summaries():
                 if item.get("gesynchroniseerd") or item.get("id") in queued:
@@ -421,16 +512,27 @@ class CloudSync:
                 self.store.set("samenvattingen_in_outbox", sorted(queued))
 
     def push_events(self, max_batches: int = 10) -> int:
-        """Verstuurt de outbox in batches (hooguit 500 of 256 KiB). Geeft het aantal geaccepteerde."""
+        """Verstuurt de outbox in batches (hooguit 500 of 256 KiB). Geeft het aantal geaccepteerde.
+
+        Weigert de cloud een batch (``422``), dan gaan de volgende batches steeds half zo groot tot de
+        foute gebeurtenis alleen gaat. Na drie weigeringen van die ene gebeurtenis gaat ze lokaal in
+        quarantaine en komt er een lege vervanger op haar ``seq``, zodat de rest gewoon doorgaat.
+        """
         accepted = 0
         device_id = self.store.device_id()
         for _ in range(max_batches):
             after = int(self.store.get("ack_seq", 0))
-            events = self.store.pending(after, MAX_BATCH_EVENTS, MAX_BATCH_BYTES - 1024)
+            events = self.store.pending(after, self._batch_limit(after), MAX_BATCH_BYTES - 1024)
             if not events:
                 self._events_waiting = False
                 break
-            result = self.client.post_events(event_batch(device_id, events))
+            try:
+                result = self.client.post_events(event_batch(device_id, events))
+            except CloudHTTPError as exc:
+                if exc.status != 422:
+                    raise
+                self._rejected(events, exc)
+                continue
             accepted += int(result.get("accepted", 0))
             ack_seq = int(result["ack_seq"])
             self._acknowledged(ack_seq)
@@ -438,6 +540,91 @@ class CloudSync:
                 # De cloud mist eerdere gebeurtenissen of weigert iets: later opnieuw.
                 raise CloudError(f"De cloud bevestigde tot seq {ack_seq} van {events[-1]['seq']}.")
         return accepted
+
+    def _batch_limit(self, after: int) -> int:
+        state = self.store.get("afgewezen")
+        if state and after < int(state.get("tot", 0)):
+            return max(1, int(state.get("grootte", 1)))
+        if state:
+            self.store.set("afgewezen", None)
+        return MAX_BATCH_EVENTS
+
+    def _rejected(self, events: list[dict], exc: CloudHTTPError) -> None:
+        state = self.store.get("afgewezen") or {}
+        attempts = dict(state.get("pogingen") or {})
+        last = max(int(state.get("tot", 0)), events[-1]["seq"])
+        if len(events) > 1:
+            # Welke gebeurtenis het is, weten we niet: meteen opnieuw met een half zo grote batch.
+            self.store.set("afgewezen", {"tot": last, "grootte": max(1, len(events) // 2), "pogingen": attempts})
+            return
+        seq = events[0]["seq"]
+        count = int(attempts.get(str(seq), 0)) + 1
+        if count < REJECT_LIMIT:
+            attempts[str(seq)] = count
+            self.store.set("afgewezen", {"tot": last, "grootte": 1, "pogingen": attempts})
+            raise CloudError(f"De cloud weigert gebeurtenis {seq} ({count} van {REJECT_LIMIT}): {exc}")
+        attempts.pop(str(seq), None)
+        placeholder = {"ts": local_iso(datetime.now()), "type": "gebeurtenis_geweigerd", "session": "", "state": "",
+                       "activity": "", "step": None, "detail": "Door de cloud geweigerd; bewaard op de slingbag."}
+        self.store.quarantine(seq, str(exc), placeholder)
+        self.store.set("afgewezen", {"tot": last, "grootte": 1, "pogingen": attempts})
+        log.warning("Gebeurtenis %s na %s weigeringen in quarantaine gezet.", seq, REJECT_LIMIT)
+        self._log_event("gebeurtenis_quarantaine", f"seq {seq}")
+
+    # --- transcripties (alleen als de organisatie dat per cliënt heeft aangezet) ------------------
+
+    def sharing_transcripts(self) -> bool:
+        return self.paired() and self.store.get("transcripten_delen") is True
+
+    def queue_transcript(self, transcript: list[dict], started: datetime | None) -> bool:
+        """Zet het transcript van een afgelopen gesprek klaar voor de cloud, als dat mag.
+
+        Alleen met ``transcripten_delen`` in het laatst toegepaste pakket. De tekst komt nooit in het
+        logboek of de outbox met gebeurtenissen en gaat nooit via bluetooth.
+        """
+        if not self.sharing_transcripts():
+            return False
+        turns = []
+        for turn in transcript or []:
+            role = turn.get("rol") if isinstance(turn, dict) else None
+            text = " ".join(str(turn.get("tekst") or "").split()) if isinstance(turn, dict) else ""
+            if role in ("gebruiker", "assistent") and text:
+                turns.append({"role": role, "text": text[:TRANSCRIPT_TURN_MAX]})
+        if not turns:
+            return False
+        kept, size = [], 0
+        for turn in turns[:TRANSCRIPT_TURNS_MAX]:
+            size += len(json.dumps(turn, ensure_ascii=False).encode("utf-8")) + 1
+            if size > TRANSCRIPT_MAX_BYTES:
+                break
+            kept.append(turn)
+        body = {"conversation_id": str(uuid.uuid4()),
+                "started_at": local_iso(started) if started else local_iso(datetime.now()),
+                "turns": kept}
+        if not self.store.add_transcript(body["conversation_id"], body):
+            return False
+        self._wake.set()
+        return True
+
+    def push_transcripts(self) -> int:
+        """Verstuurt wachtende transcripties (``POST /v1/device/transcripts``). Geeft het aantal verstuurde."""
+        if not self.sharing_transcripts():
+            if self.store.transcript_count():
+                self.store.clear_transcripts()
+            return 0
+        sent = 0
+        for body in self.store.transcripts():
+            status = self.client.post_transcript(body)
+            if 200 <= status < 300 or status == 409:
+                sent += 1
+                self.store.drop_transcript(body["conversation_id"])
+            elif status in (400, 403, 404, 413, 422):
+                # De cloud wil dit transcript niet (bijvoorbeeld toestemming uit): niet blijven proberen.
+                log.warning("Transcriptie geweigerd door de cloud (%s); niet opnieuw verstuurd.", status)
+                self.store.drop_transcript(body["conversation_id"])
+            else:
+                raise CloudHTTPError(status, f"Transcriptie versturen: de cloud gaf {status}.")
+        return sent
 
     def relay_batch(self, after_seq, max_events, relay_token) -> dict:
         """Ondertekende batch voor de telefoon (logboek via bluetooth, 8.5)."""
@@ -469,30 +656,45 @@ class CloudSync:
         return float(value) if value else None
 
     def handle_command(self, token, via: str) -> dict:
-        """Controleert en voert een opdracht uit; dezelfde ``cmd_id`` wordt hooguit één keer uitgevoerd."""
+        """Controleert en voert een opdracht uit; dezelfde ``cmd_id`` wordt hooguit één keer uitgevoerd.
+
+        Uitgevoerde ``cmd_id``'s blijven bewaard tot de looptijd van het token plus een marge voorbij is,
+        gemeten op de monotone klok. Is de klok niet gesynchroniseerd, dan weigert de Pi ook tokens
+        die ouder zijn dan de oudste opdracht die hij nog onthoudt (of even oud als een vergeten opdracht).
+        """
         cmd_id = token.get("cmd_id") if isinstance(token, dict) else None
         cmd_id = cmd_id if isinstance(cmd_id, str) else ""
         with self._command_lock:
             device_id = self.store.device_id()
             if not device_id:
                 return _ack(cmd_id, "geweigerd", "De slingbag is niet gekoppeld.")
+            clock_ok = self._clock_ok()
             try:
-                verify_command(token, self.trust, device_id, self.clock(), self._clock_ok(), self._newest_issued())
+                verify_command(token, self.trust, device_id, self.clock(), clock_ok, self._newest_issued())
             except ProtocolError as exc:
                 result = "verlopen" if exc.code == "verlopen" else "geweigerd"
                 log.warning("Opdracht via %s geweigerd: %s", via, exc)
                 return _ack(cmd_id, result, str(exc))
-            earlier = self.store.seen_command(cmd_id, self.clock())
+            mono = self.monotonic()
+            earlier = self.store.seen_command(cmd_id, mono)
             if earlier:
                 return earlier
-            self._seen_issued(parse_utc(token["issued_at"]))
+            issued, expires = parse_utc(token["issued_at"]), parse_utc(token["expires_at"])
+            if not clock_ok:
+                oldest, forgotten = self.store.command_floor(mono)
+                if issued <= forgotten or (oldest is not None and issued < oldest):
+                    log.warning("Opdracht via %s geweigerd: ouder dan onthouden opdrachten (klok niet gelijk).", via)
+                    return _ack(cmd_id, "verlopen", "Het token is ouder dan opdrachten die de slingbag al heeft "
+                                                    "gezien (klok niet gesynchroniseerd).")
+            self._seen_issued(issued)
             try:
                 result, message = self._execute(token["command"], token["args"])
             except Exception as exc:  # een opdracht mag de koppeling nooit laten vastlopen
                 log.exception("Opdracht %s mislukt", token.get("command"))
                 result, message = "fout", f"Uitvoeren mislukt: {exc}"[:300]
             ack = _ack(cmd_id, result, message)
-            self.store.remember_command(cmd_id, ack, self.clock())
+            keep = command_keep_s(issued, expires, self.clock() if clock_ok else None)
+            self.store.remember_command(cmd_id, ack, issued, expires, keep, mono)
         self._log_event("cloud_opdracht", f"{token['command']} via {via}: {result}")
         return ack
 
@@ -527,6 +729,28 @@ class CloudSync:
         status = self.service.status()
         status["volume"] = self.service.config_store.get()["volume"]
         return status_message(status, __version__, self.applied_version())
+
+    def report(self, kind: str, body: dict) -> dict:
+        """Ondertekende melding voor de telefoon (``settings_result``, ``command_ack`` of ``status``).
+
+        Niet gekoppeld: het bericht zelf (er is dan niets door te geven aan de cloud).
+        """
+        device_id = self.store.device_id()
+        if not device_id:
+            return body
+        return device_report(self.identity, device_id, kind, body, self.clock())
+
+    def command_report(self, token, ack: dict) -> dict:
+        """Opdrachtbevestiging voor de telefoon: alleen ondertekend als het token echt van de cloud kwam
+        en voor deze slingbag is. Een verzonnen token krijgt wel antwoord, maar niets wat de cloud gelooft."""
+        device_id = self.store.device_id()
+        try:
+            self.trust.verify(DOMAINS["command"], token)
+        except SignatureError:
+            return ack
+        if not device_id or not isinstance(token, dict) or token.get("device_id") != device_id:
+            return ack
+        return self.report("command_ack", ack)
 
     def quick_signature(self) -> tuple:
         """Goedkope vingerafdruk van de toestand: verandert die, dan stuurt de Pi een nieuwe status."""
@@ -628,6 +852,10 @@ class CloudSync:
             "instellingen_versie": self.applied_version(),
             "instellingen_toegepast_op": self.store.get("settings_toegepast_op"),
             "koppelmodus": self.pairing_mode(),
+            "ontwikkelmodus": self.developer,
+            "quarantaine": len(self.store.quarantined()) if pairing else 0,
+            "transcripten_delen": self.sharing_transcripts(),
+            "transcripten_wachtend": self.store.transcript_count() if pairing else 0,
             "koppelmodus_tot": (local_iso(datetime.fromtimestamp(self._pairing_until))
                                 if self.paired() and self._pairing_until > self.clock() else None),
             "vingerafdruk": self.identity.fingerprint,

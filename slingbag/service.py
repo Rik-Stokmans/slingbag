@@ -74,7 +74,8 @@ class SlingbagService:
         self.cloud = CloudSync(self, self.data_dir, lambda: self.config_store.get()["cloud"],
                                transport=cloud_transport, **(cloud_options or {}))
         self.logbook.listeners.append(self.cloud.on_log)
-        # De hulpknop gaat rechtstreeks naar OpenRouter, of (instelling) via de AI-gateway van de cloud.
+        # Gekoppeld gaat de hulpknop standaard via de AI-gateway van de cloud (instelling); anders, of als de
+        # gateway onbereikbaar is en er een eigen sleutel is, rechtstreeks naar OpenRouter.
         self.openrouter = OpenRouterClient(self.keys, help_settings, on_usage=self.costs.record)
         self.ai = AIRouter(
             self.openrouter,
@@ -92,6 +93,8 @@ class SlingbagService:
             self.panel, self.logbook, self.clock, simulate=simulate,
             on_ended=lambda activity: self.post(lambda: self.controller.help_ended(activity)),
         )
+        # Transcriptie naar de cloud: alleen als het pakket van de organisatie dat voor deze cliënt toestaat.
+        self.assistant.on_transcript = self.cloud.queue_transcript
         self.controller.assistant = self.assistant
         self._thread = threading.Thread(target=self._run, name="gebeurtenislus", daemon=True)
 
@@ -341,9 +344,8 @@ class SlingbagService:
                             "weer verbinding (binnen een halve minuut).")
         if self.config_store.get()["hulpknop"]["actief"]:
             if not self.ai.available():
-                warnings.append("Hulpknop: koppel de slingbag met de cloud (instelling hulpknop via de cloud)."
-                                if self.config_store.get()["cloud"]["hulpknop_via_cloud"]
-                                else "Hulpknop: stel de OpenRouter-sleutel in (tab Hulpknop).")
+                warnings.append("Hulpknop: koppel de slingbag met de cloud of stel een eigen OpenRouter-sleutel in "
+                                "(tab Hulpknop).")
             if not self.panel.simulated and not self.microphone.available():
                 warnings.append("Hulpknop: geen microfoon gevonden. Sluit de USB-microfoon aan.")
         if shutil.which("vcgencmd"):

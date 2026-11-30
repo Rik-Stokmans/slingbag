@@ -689,14 +689,19 @@ async function loadHelp() {
   await Promise.all([loadRequests(), loadMemories(), loadConversations(), loadKey(), loadSummaries(), loadCosts()]);
 }
 
+// Waarden uit het protocol (docs/protocol.md, 6.4); de oude waarden van 0.5.1 blijven leesbaar.
 const CATEGORIE_LABELS = {
+  activiteit: "activiteit", orientatie: "tijd en oriëntatie", herinnering: "herinneringen", gezelschap: "gezelschap",
+  praktisch: "hulp bij een taak", gezondheid: "gezondheid", onrust: "onrust of verwarring",
+  begeleider: "contact met begeleider", technisch: "technisch probleem", overig: "overig",
   taakhulp: "hulp bij een taak", tijd_en_planning: "tijd en planning", contact_begeleider: "contact met begeleider",
-  gezondheid: "gezondheid", medicatie: "medicijnen", veiligheid: "veiligheid", onrust_of_verwarring: "onrust of verwarring",
-  gezelschap: "gezelschap", activiteit: "activiteit", overig: "overig",
+  medicatie: "medicijnen", veiligheid: "veiligheid", onrust_of_verwarring: "onrust of verwarring",
 };
 const UITKOMST_LABELS = {
-  geholpen: "geholpen", doorverwezen_naar_begeleider: "doorgegeven aan begeleider", activiteit_gestart: "activiteit gestart",
-  niet_opgelost: "niet opgelost", afgebroken: "afgebroken",
+  opgelost: "opgelost", activiteit_gestart: "activiteit gestart", begeleider_ingeschakeld: "doorgegeven aan begeleider",
+  doorverwezen_noodplan: "noodplan genoemd", afgebroken: "afgebroken", niet_begrepen: "niet begrepen",
+  technische_fout: "technische fout",
+  geholpen: "geholpen", doorverwezen_naar_begeleider: "doorgegeven aan begeleider", niet_opgelost: "niet opgelost",
 };
 
 async function loadSummaries() {
@@ -885,11 +890,15 @@ async function loadCloud() {
   rows.push(`Live-verbinding: ${c.websocket.verbonden ? "verbonden" : c.websocket.melding}`);
   rows.push(`Bluetooth (${c.bluetooth_naam}): ${c.bluetooth.melding}`);
   if (c.koppelmodus) rows.push(c.koppelmodus_tot ? `Koppelmodus tot ${time(c.koppelmodus_tot)}` : "Koppelmodus (niet gekoppeld)");
-  rows.push(`Cloud-API: ${c.api_adres || "nog niet ingesteld"} · sleutel ${c.vingerafdruk}`);
+  rows.push(`Cloud-API: ${c.api_adres || "nog niet ingesteld"} · sleutel ${c.vingerafdruk}${c.ontwikkelmodus ? " · ontwikkelmodus" : ""}`);
+  if (c.gekoppeld && c.transcripten_delen) rows.push("Gesprekstekst delen staat aan (ingesteld door de zorgorganisatie).");
+  if (c.quarantaine) rows.push(`${c.quarantaine} logboekregel(s) geweigerd door de cloud; bewaard op de slingbag.`);
   $("#cloud-gegevens").replaceChildren(...rows.map((r) => h("p", { class: "muted" }, r)));
   $("#cloud-koppelen").classList.toggle("hidden", c.gekoppeld && !c.ingetrokken);
   $("#cloud-sync").disabled = !c.gekoppeld;
   $("#cloud-ontkoppel").disabled = !c.gekoppeld;
+  // Koppelmodus start op de slingbag zelf; alleen in de simulatie (zonder knoppen) via de app.
+  $("#cloud-koppelmodus").classList.toggle("hidden", !c.koppelmodus_via_app);
 }
 
 function renderCloudKeys() {
@@ -932,7 +941,10 @@ $("#cloud-koppelmodus").addEventListener("click", async () => {
 });
 $("#cloud-ontkoppel").addEventListener("click", async () => {
   if (!confirm("Ontkoppelen? Logboekregels die nog niet verstuurd zijn, vervallen. Trek de slingbag ook in de web-app in.")) return;
-  try { await api("/api/cloud/ontkoppelen", { method: "POST" }); toast("Ontkoppeld"); }
+  try {
+    const r = await api("/api/cloud/ontkoppelen", { method: "POST" });
+    toast(r.cloud_ingelicht ? "Ontkoppeld" : "Ontkoppeld op de slingbag; trek hem ook in de web-app in");
+  }
   catch (e) { toast(e.message, true); }
   loadCloud();
 });

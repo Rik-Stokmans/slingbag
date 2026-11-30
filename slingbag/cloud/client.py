@@ -230,11 +230,9 @@ class CloudClient:
         self._raise_for(resp, "Instellingen ophalen")
         return resp.json()
 
-    def ack_settings(self, version: int, result: str, errors: list[str] | None = None) -> None:
-        body = {"version": int(version), "result": result}
-        if errors:
-            body["errors"] = [str(e)[:300] for e in errors[:20]]
-        self._raise_for(self.call("POST", "/v1/device/settings/ack", body), "Instellingen bevestigen")
+    def ack_settings(self, report: dict) -> None:
+        """Bevestiging van een pakket als door de Pi ondertekend rapport ``settings_result``."""
+        self._raise_for(self.call("POST", "/v1/device/settings/ack", report), "Instellingen bevestigen")
 
     def post_events(self, batch: dict) -> dict:
         resp = self.call("POST", "/v1/device/events", batch, timeout=30)
@@ -243,6 +241,27 @@ class CloudClient:
         if not isinstance(data, dict) or not isinstance(data.get("ack_seq"), int):
             raise CloudError("De cloud gaf geen geldige ack_seq terug.")
         return data
+
+    def post_transcript(self, body: dict) -> int:
+        """Transcriptie van één gesprek (alleen met toestemming). Geeft de HTTP-status; de inhoud komt nooit in het log.
+
+        ``PUT /v1/device/conversations/{conversation_id}/transcript`` (idempotent per gesprek); kent de
+        cloud die route niet, dan ``POST /v1/device/transcripts`` met hetzelfde bericht en het id erin.
+        """
+        upload = {k: v for k, v in body.items() if k != "conversation_id"}
+        resp = self.call("PUT", f"/v1/device/conversations/{body['conversation_id']}/transcript", upload, timeout=30)
+        resp.close()
+        if resp.status in (404, 405):
+            resp = self.call("POST", "/v1/device/transcripts", body, timeout=30)
+            resp.close()
+        return resp.status
+
+    def unpair(self) -> None:
+        """Meldt de cloud dat de slingbag lokaal wordt ontkoppeld. ``403``/``404``: de cloud kent hem al niet meer."""
+        resp = self.call("POST", "/v1/device/unpair", {}, timeout=10)
+        if resp.status in (403, 404):
+            return
+        self._raise_for(resp, "Ontkoppelen melden")
 
     def websocket_url(self) -> str:
         base = self._paired()["api_base"]
