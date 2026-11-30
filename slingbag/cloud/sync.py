@@ -188,6 +188,7 @@ class CloudSync:
         """Eén ronde: instellingen (als het tijd is), samenvattingen en gebeurtenissen. Geeft de wachttijd."""
         now = self.clock()
         due = now - float(self.store.get("instellingen_gevraagd_om", 0)) >= SETTINGS_POLL_S
+        self._send_pending_ack()
         if self._force_settings or due:
             self._force_settings = False
             self.fetch_settings()
@@ -283,8 +284,16 @@ class CloudSync:
             return None  # al eerder geweigerd en gemeld
         result = self.apply_package(package, "https")
         if result.get("ack"):
-            self.client.ack_settings(result["version"], result["result"], result.get("errors"))
+            # Eerst onthouden: valt de verbinding weg vóór de melding, dan gaat die de volgende ronde mee.
+            self.store.set("melding_wachtend", {k: result[k] for k in ("version", "result", "errors")})
+            self._send_pending_ack()
         return result
+
+    def _send_pending_ack(self) -> None:
+        pending = self.store.get("melding_wachtend")
+        if pending:
+            self.client.ack_settings(pending["version"], pending["result"], pending.get("errors"))
+            self.store.set("melding_wachtend", None)
 
     def apply_package(self, package, via: str) -> dict:
         """Controleert en past een pakket toe, ongeacht de route. Geeft ``settings_result``.
@@ -491,6 +500,8 @@ class CloudSync:
             service.set_profile_live(args["profiel"])
             return "ok", f"Profiel {args['profiel']} actief."
         if command == "uitnodigen":
+            if service.config_store.activity(args["activiteit"]) is None:
+                return "geweigerd", "Deze activiteit bestaat niet op de slingbag."
             ok, message = service.call(lambda: service.controller.invite(args["activiteit"], "cloud"))
             return ("ok" if ok else "fout"), message
         if command == "stop":

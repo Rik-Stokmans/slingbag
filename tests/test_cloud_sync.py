@@ -133,6 +133,29 @@ def test_instellingen_ophalen_controleren_en_toepassen(env):
     assert len(env.cloud.acks) == 1
 
 
+def test_melding_gaat_later_mee_als_de_verbinding_wegvalt(env):
+    from slingbag.cloud.client import CloudOffline
+
+    device_id = pair(env)
+    env.cloud.publish(device_id, copy.deepcopy(PAYLOAD))
+    real_ack = env.sync.client.ack_settings
+    calls = []
+
+    def flaky(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise CloudOffline("weg")
+        return real_ack(*args)
+
+    env.sync.client.ack_settings = flaky
+    with pytest.raises(CloudOffline):
+        env.sync.cycle()
+    assert env.sync.applied_version() == 1 and env.cloud.acks == []
+    env.sync.cycle()
+    assert env.cloud.acks == [{"version": 1, "result": "toegepast"}]
+    assert env.sync.store.get("melding_wachtend") is None
+
+
 def test_ongeldig_pakket_wordt_geweigerd_en_gemeld(env):
     device_id = pair(env)
     bad = copy.deepcopy(PAYLOAD)
@@ -263,13 +286,14 @@ def test_opdrachten_uitvoeren_en_niet_herhalen(env):
     assert service.config_store.get()["volume"] == start - 10
     ack = env.sync.handle_command(env.cloud.command(device_id, "profiel", {"profiel": "bestaat-niet"}), "websocket")
     assert ack["result"] == "geweigerd"
+    ack = env.sync.handle_command(env.cloud.command(device_id, "uitnodigen", {"activiteit": "thee"}), "websocket")
+    assert ack["result"] == "geweigerd"
     ack = env.sync.handle_command(env.cloud.command(device_id, "uitnodigen", {"activiteit": "koffie"}), "websocket")
     assert ack["result"] == "ok" and service.controller.state == "uitnodiging"
     ack = env.sync.handle_command(env.cloud.command(device_id, "hulp_begeleider", {"soort": "aanwijzing"}), "x")
     assert ack["result"] == "ok"
     ack = env.sync.handle_command(env.cloud.command(device_id, "stop", {}), "websocket")
     assert ack["result"] == "ok" and service.controller.state == "rust"
-    assert ack["result"] == "ok"
     old = env.cloud.command(device_id, "stop", {}, issued=env.cloud.clock() - 3600)
     assert env.sync.handle_command(old, "websocket")["result"] == "verlopen"
     forged = dict(env.cloud.command(device_id, "stop", {}))
@@ -622,3 +646,40 @@ def test_cloudinstellingen_valideren():
     assert len(errors) == 3
     config["cloud"].update(api_adres="http://192.168.1.20:8080", bluetooth=True, extra_sleutels=TRUSTED)
     assert validate(config) == []
+
+
+def test_websocket_met_echte_websockets_bibliotheek(env):
+    """Alleen als ``websockets`` (11+) geïnstalleerd is: echte handshake met subprotocol en token."""
+    pytest.importorskip("websockets.sync.server")
+    from websockets.sync.server import serve
+
+    device_id = pair(env)
+    token = env.cloud.command(device_id, "volume", {"volume": 25})
+    seen = {}
+
+    def handler(ws):
+        seen["subprotocol"] = ws.subprotocol
+        seen["auth"] = ws.request.headers.get("Authorization", "")
+        seen["first"] = json.loads(ws.recv(timeout=5))
+        ws.send(json.dumps({"t": "command", "command": token}))
+        while True:
+            message = json.loads(ws.recv(timeout=5))
+            if message["t"] == "ack":
+                seen["ack"] = message
+                return
+
+    server = serve(handler, "127.0.0.1", 0, subprotocols=["slingbag.v1"])
+    port = server.socket.getsockname()[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        env.sync.client.websocket_url = lambda: f"ws://127.0.0.1:{port}/v1/device/ws"
+        live = LiveChannel(env.sync)
+        assert live.available()
+        live.start()
+        assert wait_until(lambda: "ack" in seen, timeout=10)
+        live.close()
+    finally:
+        server.shutdown()
+    assert seen["subprotocol"] == "slingbag.v1" and seen["auth"].startswith("Bearer sbd1.")
+    assert seen["first"]["t"] == "status" and seen["ack"]["result"] == "ok"
+    assert env.service.config_store.get()["volume"] == 25

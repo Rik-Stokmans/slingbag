@@ -67,7 +67,8 @@ def _websockets_connect():
     def open_connection(url: str, token: str):
         ws = connect(url, subprotocols=[SUBPROTOCOL], additional_headers={"Authorization": f"Bearer {token}"},
                      open_timeout=15, ping_interval=None, max_size=1024 * 1024)
-        return _Conn(ws)
+        # Vanaf websockets 17.1 hoort connect() als contextmanager; __enter__ geeft in alle versies de verbinding.
+        return _Conn(ws.__enter__())
 
     return open_connection
 
@@ -139,7 +140,10 @@ class LiveChannel:
             try:
                 self.session()
                 attempt = 0
-            except (NotPaired, DeviceRevoked) as exc:
+            except DeviceRevoked as exc:
+                self.sync.store.set("ingetrokken", True)
+                self._message = str(exc)
+            except NotPaired as exc:
                 self._message = str(exc)
             except (CloudError, ConnectionError, OSError, ValueError) as exc:
                 self._message = f"Verbinding verbroken ({exc})."
