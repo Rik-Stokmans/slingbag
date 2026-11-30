@@ -604,7 +604,8 @@ Koppelen via de hotspot kan alleen in koppelmodus, net als via Bluetooth.
 
 - `keys`: testsleutels uit vaste seeds (cloud `000102…1f`, apparaat `1f1e…00`) met publieke sleutel en vingerafdruk. **Nooit in productie gebruiken.**
 - `canonical_json`: invoer met verwachte canonieke tekst, of `"error": true` als de invoer geweigerd moet worden.
-- Per bericht (`settings_package`, `command_token`, `pairing_claim`, `event_batch`, `relay_token`, `device_report` en `device_challenge.challenge`): `message` (het ondertekende bericht), `unsigned_canonical`, `signing_input_hex` en `signature`. `device_report` is een rapport `settings_result`, ondertekend met de apparaatsleutel.
+- Per bericht (`settings_package`, `command_token`, `pairing_claim`, `event_batch`, `relay_token`, `device_report` en `device_challenge.challenge`): `message` (het ondertekende bericht), `unsigned_canonical`, `signing_input_hex` en `signature`. `device_report` is een rapport `settings_result` zoals over HTTPS (body zonder `t`), ondertekend met de apparaatsleutel.
+- `device_reports`: de drie soorten rapport (`command_ack`, `settings_result`, `status`) precies zoals de Pi ze maakt, met het bericht inclusief `t` als body (zoals via bluetooth en de WebSocket). De Python-tests van de Pi rekenen deze rapporten na met hun eigen canonicalizer en sleutel.
 - `device_challenge.response`: het antwoord van het apparaat met `device_signed_canonical` en `device_signing_input_hex`.
 - `device_token`: het token met zijn canonieke claims en een tijdstip `verify_at` waarop het geldig is.
 

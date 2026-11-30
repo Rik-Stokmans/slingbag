@@ -47,6 +47,9 @@ param oidcIssuer string
 @description('Audience (client-id van de API-registratie) in Entra External ID.')
 param oidcAudience string
 
+@description('Kommagescheiden issuers waarvan het e-mailadres ook zonder email_verified=true als gecontroleerd geldt. Leeg = een uitnodiging koppelt alleen bij email_verified=true.')
+param oidcTrustEmailIssuers string = ''
+
 @description('Id van de ondertekensleutel van de cloud (komt in elk pakket als key_id).')
 param signingKeyId string = 'cloud-1'
 
@@ -317,6 +320,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = if (deployApi && !empty(
             { name: 'CORS_ORIGINS', value: corsOrigins }
             { name: 'OIDC_ISSUER', value: oidcIssuer }
             { name: 'OIDC_AUDIENCE', value: oidcAudience }
+            { name: 'OIDC_TRUST_EMAIL_ISSUERS', value: oidcTrustEmailIssuers }
             { name: 'CLOUD_SIGNING_KEY_ID', value: signingKeyId }
             { name: 'REPORT_TIMEZONE', value: 'Europe/Amsterdam' }
           ], secretEnv)

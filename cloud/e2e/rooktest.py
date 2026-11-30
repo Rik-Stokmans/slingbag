@@ -4,13 +4,15 @@ Wordt gestart door ``cloud/e2e/rooktest.sh``, maar werkt ook los tegen een API e
 al draaien (zie docs/e2e-rooktest.md):
 
     python cloud/e2e/rooktest.py --api http://127.0.0.1:8080 --pi http://127.0.0.1:8091 \
-        --openrouter-log /pad/naar/openrouter.jsonl
+        --openrouter-log /pad/naar/openrouter.jsonl --pi-data /pad/naar/datamap/van/de/slingbag
 
 De API moet dan met een nep-OpenRouter draaien (``cloud/e2e/nep_openrouter.py``), nooit met de echte.
 
-Alleen de standaardbibliotheek, plus ``websockets`` voor de live-stap (zonder dat pakket wordt die
-stap overgeslagen en gemeld). Elke stap print OK of FOUT; bij de eerste fout stopt de test met
-exitcode 1.
+Alleen de standaardbibliotheek en de code van de slingbag zelf, plus ``websockets`` voor de
+live-stap. Met ``--pi-data`` (de datamap van de gesimuleerde slingbag) maakt de test ook
+ondertekende apparaatrapporten en een apparaattoken met de sleutel van die slingbag, zoals een
+telefoon die een rapport doorgeeft of de slingbag zelf dat zou doen. Elke stap print OK of FOUT; bij
+de eerste fout stopt de test met exitcode 1.
 """
 
 from __future__ import annotations
@@ -22,7 +24,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))  # code van de slingbag (sleutel, rapporten, apparaattoken)
 
 ORG = "rooktest-zorg"
 CLIENT_NAME = "Mevrouw Jansen"
@@ -37,6 +45,10 @@ class Http:
         self.base = base.rstrip("/")
 
     def call(self, method: str, path: str, body=None, token: str | None = None, expect=(200, 201, 204)):
+        status, payload, _ = self.call_with_headers(method, path, body, token, expect)
+        return status, payload
+
+    def call_with_headers(self, method: str, path: str, body=None, token: str | None = None, expect=(200, 201, 204)):
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(self.base + path, data=data, method=method)
         if body is not None:
@@ -45,15 +57,18 @@ class Http:
             req.add_header("Authorization", "Bearer " + token)
         try:
             with urllib.request.urlopen(req, timeout=20) as resp:
-                status, raw = resp.status, resp.read()
+                status, raw, headers = resp.status, resp.read(), resp.headers
         except urllib.error.HTTPError as exc:
-            status, raw = exc.code, exc.read()
+            status, raw, headers = exc.code, exc.read(), exc.headers
         except (urllib.error.URLError, OSError) as exc:
             raise Fout(f"{method} {self.base}{path}: {exc}") from exc
-        payload = json.loads(raw) if raw else None
+        try:
+            payload = json.loads(raw) if raw else None
+        except ValueError:
+            payload = raw.decode(errors="replace")
         if expect and status not in expect:
             raise Fout(f"{method} {path} gaf {status}: {raw[:400].decode(errors='replace')}")
-        return status, payload
+        return status, payload, headers
 
 
 results: list[tuple[str, bool, str]] = []
@@ -96,6 +111,66 @@ def check(cond, message: str):
         raise Fout(message)
 
 
+def error_code(payload) -> str:
+    return (payload or {}).get("error", {}).get("code", "") if isinstance(payload, dict) else ""
+
+
+def utc_now(offset_s: float = 0) -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=offset_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Device:
+    """De sleutel van de gesimuleerde slingbag (uit zijn datamap): ondertekende rapporten zoals de Pi
+    ze via bluetooth stuurt, en een apparaattoken voor directe verzoeken aan de API."""
+
+    def __init__(self, data_dir: str, device_id: str, api_base: str, cloud_key: dict):
+        from slingbag.cloud.client import CloudClient
+        from slingbag.cloud.identity import DeviceIdentity, TrustStore
+
+        key = Path(data_dir) / "geheim" / "apparaat.key"
+        check(key.exists(), f"geen apparaatsleutel in {key}")
+        self.identity = DeviceIdentity(key)
+        self.device_id = device_id
+        pairing = {"device_id": device_id, "api_base": api_base}
+        self.client = CloudClient(self.identity, TrustStore(extra=lambda: [cloud_key]), lambda: pairing,
+                                  software="rooktest")
+
+    def report(self, kind: str, body: dict, ts: str | None = None) -> dict:
+        from slingbag.cloud.canonical import DOMAINS
+        report = {"device_id": self.device_id, "kind": kind, "body": body, "ts": ts or utc_now()}
+        return self.identity.signed(DOMAINS["device_report"], report)
+
+    def call(self, method: str, path: str, body=None):
+        resp = self.client.call(method, path, body)
+        try:
+            payload = resp.json()
+        except Exception:  # noqa: BLE001 - lege of niet-JSON body
+            payload = None
+        status, headers = resp.status, getattr(resp, "headers", {})
+        resp.close()
+        return status, payload, headers
+
+
+def help_conversation(pi: "Http", ai_requests, question: str = "Welke dag is het vandaag?") -> list:
+    """Eén hulpknopgesprek via de lokale app (getypte invoer telt als wat de gebruiker zegt): een vraag
+    en een afscheid, waarna de slingbag het gesprek afsluit. Geeft de samenvattingen op de Pi."""
+    _, before = pi.call("GET", "/api/hulp/samenvattingen")
+    streams_before = len([r for r in ai_requests() if r["stream"]])
+    pi.call("POST", "/api/hulp/start")
+    wait_until(lambda: pi.call("POST", "/api/hulp/zeg", {"tekst": question}, expect=None)[0] == 200,
+               15, "het hulpgesprek dat luistert")
+    wait_until(lambda: len([r for r in ai_requests() if r["stream"]]) > streams_before, 20,
+               "het eerste antwoord via de gateway")
+    time.sleep(1.0)
+    wait_until(lambda: pi.call("POST", "/api/hulp/zeg", {"tekst": "Dank je, dat was het."}, expect=None)[0] == 200,
+               15, "de tweede beurt")
+
+    def summary():
+        _, items = pi.call("GET", "/api/hulp/samenvattingen")
+        return items if len(items or []) > len(before or []) else None
+    return wait_until(summary, 30, "de gesprekssamenvatting op de slingbag")
+
+
 class StaffSocket:
     """WebSocket van een medewerker (/v1/live/ws); verzamelt berichten op de achtergrond."""
 
@@ -130,6 +205,8 @@ def main() -> int:
     parser.add_argument("--pi", required=True, help="adres van de lokale app van de slingbag, bijv. http://127.0.0.1:8091")
     parser.add_argument("--openrouter-log", required=True,
                         help="verzoekenlog van cloud/e2e/nep_openrouter.py (controle van wat de gateway meestuurt)")
+    parser.add_argument("--pi-data", required=True,
+                        help="datamap van de gesimuleerde slingbag (voor ondertekende rapporten en een apparaattoken)")
     args = parser.parse_args()
     api, pi = Http(args.api), Http(args.pi)
     ctx: dict = {}
@@ -169,6 +246,18 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
             guarded(fn)()
         if not results[-1][1]:
             raise Fout(naam)
+
+    def ai_requests():
+        try:
+            with open(args.openrouter_log, encoding="utf-8") as f:
+                return [json.loads(line) for line in f if line.strip()]
+        except FileNotFoundError:
+            return []
+
+    def device() -> Device:
+        if "dev_key" not in ctx:
+            ctx["dev_key"] = Device(args.pi_data, ctx["device"], api.base, ctx["cloud_key"])
+        return ctx["dev_key"]
 
     # 1. Beschikbaarheid ---------------------------------------------------------------------
     def health():
@@ -264,6 +353,22 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
         check(status in (400, 404, 409, 422), f"tweede claim met dezelfde code gaf {status}")
     do("Koppelcode gemaakt en de gesimuleerde slingbag gekoppeld (code is eenmalig)", pairing)
 
+    # 5b. Opnieuw koppelen kan niet zomaar ----------------------------------------------------------
+    def repair():
+        _, code = api.call("POST", f"/v1/clients/{ctx['client']}/pairing-codes", token=ctx["staff"])
+        status, body = pi.call("POST", "/api/cloud/koppelen", {"code": code["code"]}, expect=None)
+        check(status == 403, f"opnieuw koppelen buiten de koppelmodus gaf {status}: {body}")
+        # Ook in de koppelmodus (in de simulatie via de app; op een echte slingbag geel + blauw 5 s) niet
+        # zolang de slingbag gekoppeld is: eerst ontkoppelen.
+        pi.call("POST", "/api/cloud/koppelmodus")
+        status, body = pi.call("POST", "/api/cloud/koppelen", {"code": code["code"]}, expect=None)
+        check(status == 409, f"opnieuw koppelen terwijl de slingbag gekoppeld is gaf {status}: {body}")
+        _, ov = pi.call("GET", "/api/cloud")
+        check(ov["gekoppeld"] and ov["apparaat_id"] == ctx["device"], f"koppeling veranderd: {ov}")
+        _, dev = api.call("GET", f"/v1/devices/{ctx['device']}", token=ctx["staff"])
+        check(dev["client_id"] == ctx["client"] and not dev.get("revoked_at"), f"apparaat in de cloud: {dev}")
+    do("Opnieuw koppelen wordt geweigerd buiten de koppelmodus (403) en zolang de slingbag gekoppeld is (409)", repair)
+
     # 6. Instellingenpakket -------------------------------------------------------------------
     def settings():
         def applied():
@@ -277,6 +382,11 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
         check(cfg["profiel"] == "rustig" and cfg["volume"] == 60, f"profiel/volume op de Pi: {cfg['profiel']} {cfg['volume']}")
         check(cfg["planning"][0]["tijd"] == "10:30", f"planning op de Pi: {cfg['planning']}")
         check(cfg["hulpknop"]["gebruiker"]["naam"] == CLIENT_NAME, "naam van de gebruiker niet overgenomen")
+        check("transcripten_delen" not in cfg["hulpknop"], "transcripten_delen hoort niet in config.json van de Pi")
+        check(ov.get("transcripten_delen") is False, f"transcripten delen staat niet uit op de Pi: {ov.get('transcripten_delen')}")
+        _, latest = api.call("GET", f"/v1/devices/{ctx['device']}/settings/latest", token=ctx["staff"])
+        check(latest["payload"]["hulpknop"].get("transcripten_delen") is False,
+              f"pakket zonder hulpknop.transcripten_delen=false: {latest['payload']['hulpknop'].get('transcripten_delen')}")
         ctx["version"] = ov["instellingen_versie"]
 
         def acked():
@@ -284,7 +394,7 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
             items = pk["items"] if isinstance(pk, dict) else pk
             return items and items[0].get("acknowledged_at")
         wait_until(acked, 15, "de bevestiging (ack) van het pakket in de cloud")
-    do("Ondertekend pakket opgehaald, gecontroleerd, toegepast en bevestigd", settings)
+    do("Ondertekend pakket opgehaald, gecontroleerd, toegepast en bevestigd met een ondertekend rapport", settings)
 
     # 7. Live: WebSocket van de medewerker en een opdracht -------------------------------------
     def live():
@@ -309,7 +419,58 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
         check(cfg["volume"] == 35, f"volume op de Pi: {cfg['volume']}")
         check(sock.find(lambda m: m.get("t") == "device_status" and m.get("device_id") == ctx["device"]),
               "geen device_status ontvangen")
-    do("Live-opdracht (volume 35) via de WebSocket: uitgevoerd, bevestigd en gemeld aan de medewerker", live)
+        # De status kwam als ondertekend rapport over de WebSocket van de slingbag.
+        _, st = api.call("GET", f"/v1/devices/{ctx['device']}/status", token=ctx["staff"])
+        check(st["last_seen_via"] == "direct" and st["status"] and st["status"]["software"], f"status in de cloud: {st}")
+        wait_until(lambda: api.call("GET", f"/v1/devices/{ctx['device']}/status", token=ctx["staff"])[1]["status"]["volume"] == 35,
+                   15, "de ondertekende status met volume 35")
+        # Het nieuwe volume geldt ook voor de cliënt, zodat het volgende pakket het niet terugzet.
+        _, c = api.call("GET", f"/v1/clients/{ctx['client']}", token=ctx["staff"])
+        check(c["volume"] == 35, f"volume van de cliënt in de cloud: {c['volume']}")
+    do("Live-opdracht (volume 35) via de WebSocket: uitgevoerd, ondertekend bevestigd, status gemeld, volume bij de cliënt", live)
+
+    # 7b. Doorgeven via de telefoon (relay): alleen ondertekende rapporten, alleen begeleider/admin ------
+    def relay():
+        dev = device()
+        _, st = api.call("GET", f"/v1/devices/{ctx['device']}/status", token=ctx["staff"])
+        body = {**st["status"], "t": "status"}
+        path = f"/v1/relay/devices/{ctx['device']}/status"
+        signed = dev.report("status", body)
+        # Zonder handtekening, of met een aangepaste body: 400.
+        unsigned = {k: v for k, v in signed.items() if k != "signature"}
+        status, resp = api.call("POST", path, unsigned, token=ctx["staff"], expect=None)
+        check(status == 400, f"status zonder handtekening gaf {status}: {resp}")
+        status, resp = api.call("POST", path, body, token=ctx["staff"], expect=None)
+        check(status == 400, f"kale status (oude vorm) gaf {status}: {resp}")
+        forged = json.loads(json.dumps(signed))
+        forged["body"]["volume"] = 99
+        status, resp = api.call("POST", path, forged, token=ctx["staff"], expect=None)
+        check(status == 400, f"aangepaste status gaf {status}: {resp}")
+        # Alleen-lezen mag niets doorgeven en geen relaytoken halen.
+        status, resp = api.call("POST", path, signed, token=ctx["reader"], expect=None)
+        check(status == 403, f"alleen-lezen kreeg {status} bij het doorgeven van een status")
+        status, resp = api.call("POST", f"/v1/devices/{ctx['device']}/relay-token", token=ctx["reader"], expect=None)
+        check(status == 403, f"alleen-lezen kreeg {status} bij een relaytoken")
+        status, tok = api.call("POST", f"/v1/devices/{ctx['device']}/relay-token", token=ctx["staff"], expect=None)
+        check(status == 201 and tok.get("signature"), f"relaytoken voor de begeleider: {status} {tok}")
+        # Ondertekend door de slingbag, doorgegeven door de begeleider: aangenomen, ook in de envelop.
+        status, resp = api.call("POST", path, {"t": "status", "report": signed}, token=ctx["staff"], expect=None)
+        check(status in (200, 204), f"ondertekende status via de telefoon gaf {status}: {resp}")
+        _, st = api.call("GET", f"/v1/devices/{ctx['device']}/status", token=ctx["staff"])
+        check(st["last_seen_via"] == "relay", f"status niet via de telefoon bijgewerkt: {st}")
+        # Een oudere status (bijvoorbeeld opnieuw afgespeeld) wordt geweigerd.
+        old = dev.report("status", body, ts=utc_now(-3600))
+        status, resp = api.call("POST", path, old, token=ctx["staff"], expect=None)
+        check(status == 409, f"verouderde status gaf {status}: {resp}")
+        # Een bevestiging zonder handtekening, of van de verkeerde soort, ook niet.
+        ack_path = f"/v1/relay/devices/{ctx['device']}/command-acks"
+        ack = {"t": "ack", "cmd_id": str(uuid.uuid4()), "result": "ok"}
+        status, resp = api.call("POST", ack_path, ack, token=ctx["staff"], expect=None)
+        check(status == 400, f"bevestiging zonder handtekening gaf {status}: {resp}")
+        status, resp = api.call("POST", ack_path, dev.report("status", body), token=ctx["staff"], expect=None)
+        check(status == 400, f"status als bevestiging gaf {status}: {resp}")
+    do("Via de telefoon: ondertekende status aangenomen; zonder of met aangepaste handtekening 400, verouderd 409, "
+       "alleen-lezen 403", relay)
 
     # 8. Wijziging in de cloud komt vanzelf op de Pi -------------------------------------------
     def change():
@@ -347,27 +508,11 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
 
     # 9b. Hulpknop via de AI-gateway (met de nep-OpenRouter) -----------------------------------
     def helpbutton():
-        def ai_requests():
-            try:
-                with open(args.openrouter_log, encoding="utf-8") as f:
-                    return [json.loads(line) for line in f if line.strip()]
-            except FileNotFoundError:
-                return []
-
-        pi.call("POST", "/api/hulp/start")
-        # Getypte invoer uit de app telt als wat de gebruiker zegt (simulatie zonder microfoon).
-        wait_until(lambda: pi.call("POST", "/api/hulp/zeg", {"tekst": "Welke dag is het vandaag?"}, expect=None)[0] == 200,
-                   15, "het hulpgesprek dat luistert")
-        wait_until(lambda: [r for r in ai_requests() if r["stream"]], 20, "het eerste antwoord via de gateway")
-        time.sleep(1.0)
-        wait_until(lambda: pi.call("POST", "/api/hulp/zeg", {"tekst": "Dank je, dat was het."}, expect=None)[0] == 200,
-                   15, "de tweede beurt")
-
-        def summary():
-            _, items = pi.call("GET", "/api/hulp/samenvattingen")
-            return items or None
-        items = wait_until(summary, 30, "de gesprekssamenvatting op de slingbag")
+        items = help_conversation(pi, ai_requests)
         check(items[0].get("bron") == "ai", f"samenvatting niet van het geheugenmodel: {items[0]}")
+        # De samenvatting gebruikt de waarden van het protocol rechtstreeks.
+        check(items[0].get("categorie") == "orientatie" and items[0].get("uitkomst") == "opgelost",
+              f"categorie/uitkomst op de Pi: {items[0].get('categorie')} {items[0].get('uitkomst')}")
         check("Jansen" not in json.dumps(items[0]), f"naam niet vervangen op de Pi: {items[0]}")
         reqs = ai_requests()
         streams = [r for r in reqs if r["stream"]]
@@ -404,6 +549,60 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
         ctx["types"] = sorted(types)
     do("Gebeurtenissen en gesprekssamenvatting (zonder namen of gesprekstekst) in de cloud", events)
 
+    # 10b. Transcripten: standaard uit, per cliënt aan te zetten door een admin ---------------------
+    def transcripts():
+        tpath = f"/v1/clients/{ctx['client']}/transcripts"
+        # Uit (standaard): de slingbag stuurde na het eerste gesprek niets, en de cloud weigert een upload.
+        _, lst = api.call("GET", tpath, token=ctx["staff"])
+        check(lst["transcripten_delen"] is False and lst["items"] == [], f"transcripten terwijl delen uit staat: {lst}")
+        upload = {"started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                  "turns": [{"role": "gebruiker", "text": "Welke dag is het vandaag?"},
+                            {"role": "assistent", "text": "Vandaag is het maandag."}]}
+        status, resp, _ = device().call("PUT", f"/v1/device/conversations/rooktest-{uuid.uuid4().hex[:12]}/transcript", upload)
+        check(status == 403, f"upload terwijl delen uit staat gaf {status}: {resp}")
+        # Alleen een admin zet het aan; een begeleider niet.
+        status, resp = api.call("PATCH", f"/v1/clients/{ctx['client']}", {"transcripten_delen": True}, token=ctx["staff"], expect=None)
+        check(status == 403, f"begeleider kreeg {status} bij transcripten_delen")
+        before = ctx["version"]
+        _, c = api.call("PATCH", f"/v1/clients/{ctx['client']}", {"transcripten_delen": True}, token=ctx["admin"])
+        check(c["transcripten_delen"] is True, f"cliënt na aanzetten: {c.get('transcripten_delen')}")
+
+        def sharing():
+            _, ov = pi.call("GET", "/api/cloud")
+            return ov if ov["instellingen_versie"] > before and ov.get("transcripten_delen") is True else None
+        ov = wait_until(sharing, 30, "het nieuwe pakket met transcripten_delen=true op de slingbag")
+        ctx["version"] = ov["instellingen_versie"]
+        # Nu stuurt de slingbag het transcript van het volgende gesprek.
+        help_conversation(pi, ai_requests, "Welke dag is het morgen?")
+        pi.call("POST", "/api/cloud/sync")
+
+        def listed():
+            _, lst = api.call("GET", tpath, token=ctx["staff"])
+            return lst["items"] or None
+        items = wait_until(listed, 30, "het transcript in de cloud", interval=1)
+        check(len(items) == 1 and items[0]["turns"] >= 2, f"transcripten in de cloud: {items}")
+        check("content" not in items[0], "de lijst bevat de gesprekstekst")
+        _, t = api.call("GET", f"/v1/transcripts/{items[0]['id']}", token=ctx["staff"])
+        roles = [turn["role"] for turn in t["content"]]
+        # De slingbag begint met een begroeting; daarna wisselen gebruiker en assistent.
+        check(set(roles) == {"gebruiker", "assistent"}, f"rollen in het transcript: {roles}")
+        check(any("morgen" in turn["text"] for turn in t["content"] if turn["role"] == "gebruiker"),
+              f"vraag niet in het transcript: {t['content']}")
+        # Alleen admin en begeleider; elke keer lezen staat in het auditlog.
+        status, _ = api.call("GET", tpath, token=ctx["reader"], expect=None)
+        check(status == 403, f"alleen-lezen kreeg {status} op de transcripten")
+        status, _ = api.call("GET", f"/v1/transcripts/{items[0]['id']}", token=ctx["reader"], expect=None)
+        check(status == 403, f"alleen-lezen kreeg {status} op een transcript")
+        _, audit = api.call("GET", "/v1/audit-log?limit=200", token=ctx["admin"])
+        actions = [a["action"] for a in audit["items"]]
+        for action in ("client.transcripten_delen_aan", "transcript.received", "transcript.listed", "transcript.viewed"):
+            check(action in actions, f"{action} ontbreekt in het auditlog")
+        # De samenvatting in de cloud blijft zonder gesprekstekst.
+        _, conv = api.call("GET", f"/v1/clients/{ctx['client']}/conversations", token=ctx["staff"])
+        check("morgen" not in json.dumps(conv), "gesprekstekst in de samenvattingen")
+    do("Transcripten: uit = niets gestuurd en upload geweigerd (403); na aanzetten door de admin komt het transcript, "
+       "alleen admin/begeleider leest het, met auditregel", transcripts)
+
     # 11. Trends --------------------------------------------------------------------------------
     def trends():
         today = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -427,6 +626,33 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
         status, _ = api.call("GET", f"/v1/devices/{ctx['device']}", token=other["token"], expect=None)
         check(status == 404, f"andere organisatie kreeg {status} op dit apparaat")
     do("Trends tonen het gebruik, de vraagbox antwoordt (nep-model) en een andere organisatie krijgt 404", trends)
+
+    # 11b. AI-budget op: alleen de vraagbox en de weekoverzichten stoppen, de hulpknop niet -----------
+    def budget():
+        api.call("PUT", "/v1/ai/settings", {"monthly_budget_eur": 0}, token=ctx["admin"])
+        _, b = api.call("GET", "/v1/ai/budget", token=ctx["admin"])
+        check(b["exceeded"] is True and set(b["paused_features"]) == {"trends_vraag", "trends_overzicht"}, f"budget: {b}")
+        check(b.get("spent_eur") is not None and b.get("message"), f"admin ziet geen bedrag of waarschuwing: {b}")
+        _, b = api.call("GET", "/v1/ai/budget", token=ctx["reader"])
+        check(b["exceeded"] is True and b.get("spent_eur") is None, f"budget voor alleen-lezen: {b}")
+        status, resp = api.call("POST", "/v1/trends/questions", {"question": "Hoe vaak werd de hulpknop gebruikt?"},
+                                token=ctx["reader"], expect=None)
+        check(status == 402 and error_code(resp) == "budget_bereikt", f"vraagbox met budget op gaf {status}: {resp}")
+        monday = (datetime.now() - timedelta(days=datetime.now().weekday() + 7)).strftime("%Y-%m-%d")
+        status, resp = api.call("POST", f"/v1/trends/clients/{ctx['client']}/digests", {"period_start": monday},
+                                token=ctx["staff"], expect=None)
+        check(status == 402 and error_code(resp) == "budget_bereikt", f"weekoverzicht met budget op gaf {status}: {resp}")
+        # De hulpknop werkt door: een heel gesprek via de gateway, met een samenvatting.
+        streams = len([r for r in ai_requests() if r["stream"]])
+        items = help_conversation(pi, ai_requests, "Hoe laat is het?")
+        check(items[0].get("bron") == "ai", f"hulpknop met budget op: {items[0]}")
+        check(len([r for r in ai_requests() if r["stream"]]) >= streams + 2, "geen gespreksbeurten via de gateway")
+        # Direct aan de gateway: gewoon antwoord, alleen een waarschuwing in de header.
+        status, resp, headers = device().call("POST", "/v1/device/ai/chat",
+                                              {"messages": [{"role": "user", "content": "Hallo"}], "stream": False})
+        check(status == 200, f"gateway met budget op gaf {status}: {resp}")
+        check(headers.get("x-slingbag-budget") == "overschreden", f"header X-Slingbag-Budget: {headers}")
+    do("AI-budget op: vraagbox en weekoverzicht 402, admin ziet de waarschuwing, de hulpknop werkt door", budget)
 
     # 12. Ontkoppelen ---------------------------------------------------------------------------
     def revoke():

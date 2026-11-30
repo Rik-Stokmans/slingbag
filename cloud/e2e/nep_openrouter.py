@@ -21,7 +21,8 @@ MEMORY_ANSWER = {
     "toevoegen": [{"tekst": "Vraagt vaak welke dag het is.", "soort": "routine"}],
     "bijwerken": [],
     "verwijderen": [],
-    "samenvatting": {"categorie": "tijd_en_planning", "uitkomst": "geholpen", "spoed": False, "beurten": 2,
+    # Categorie en uitkomst zijn de waarden uit het protocol (docs/protocol.md 6.4); de Pi neemt die zo over.
+    "samenvatting": {"categorie": "orientatie", "uitkomst": "opgelost", "spoed": False, "beurten": 2,
                      "niet_verstaan": 0,
                      # Met naam: de Pi moet die vervangen voordat de samenvatting de cloud in gaat.
                      "korte_samenvatting": "Mevrouw Jansen vroeg welke dag het is en kreeg antwoord."},

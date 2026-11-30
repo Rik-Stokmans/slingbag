@@ -10,6 +10,7 @@ param containerImage = readEnvironmentVariable('SLINGBAG_API_IMAGE', '')
 
 param oidcIssuer = readEnvironmentVariable('SLINGBAG_OIDC_ISSUER')
 param oidcAudience = readEnvironmentVariable('SLINGBAG_OIDC_AUDIENCE')
+param oidcTrustEmailIssuers = readEnvironmentVariable('SLINGBAG_OIDC_TRUST_EMAIL_ISSUERS', '')
 param signingKeyId = 'cloud-1'
 
 param cloudSigningKey = readEnvironmentVariable('SLINGBAG_CLOUD_SIGNING_KEY')

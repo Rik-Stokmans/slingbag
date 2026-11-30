@@ -78,7 +78,9 @@ echo "== Gesimuleerde slingbag starten (poort $PIPORT, zonder eigen OpenRouter-s
 # Nep-Piper met een leeg stemmodel: de slingbag doorloopt zijn gewone flow met stille spraak.
 mkdir -p "$WORK/pi" "$WORK/stemmen"
 for voice in nl_NL-pim-medium en_US-lessac-medium; do : >"$WORK/stemmen/$voice.onnx"; done
-(cd "$ROOT" && exec env -u OPENROUTER_API_KEY "$PYTHON" -m slingbag --simulatie --data "$WORK/pi" \
+# --cloud-ontwikkelen: alleen dan telt het API-adres uit de instellingen (deze lokale API); een echte
+# slingbag kent alleen de adressen uit slingbag/cloud_keys.json.
+(cd "$ROOT" && exec env -u OPENROUTER_API_KEY "$PYTHON" -m slingbag --simulatie --cloud-ontwikkelen --data "$WORK/pi" \
   --piper "$ROOT/cloud/e2e/nep-piper" --stemmen "$WORK/stemmen" \
   --host 127.0.0.1 --poort "$PIPORT" --microfoon geen >"$WORK/pi.log" 2>&1) &
 PI_PID=$!
@@ -86,7 +88,7 @@ PI_PID=$!
 echo "== Rooktest"
 set +e
 (cd "$ROOT" && "$PYTHON" cloud/e2e/rooktest.py --api "http://127.0.0.1:$APIPORT" --pi "http://127.0.0.1:$PIPORT" \
-  --openrouter-log "$WORK/openrouter.jsonl")
+  --openrouter-log "$WORK/openrouter.jsonl" --pi-data "$WORK/pi")
 STATUS=$?
 set -e
 if [ $STATUS -ne 0 ]; then

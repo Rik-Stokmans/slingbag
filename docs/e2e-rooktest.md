@@ -9,8 +9,8 @@ De rooktest laat op één computer zien dat de onderdelen van het platform samen
 | PostgreSQL | Wegwerpcluster (`initdb` + `pg_ctl`) in een tijdelijke map, op een vrije poort. |
 | Go-API | `cloud/api`, gebouwd en gestart met `API_ENV=dev`, een vaste ondertekensleutel voor deze run en migraties bij het starten. |
 | Nep-OpenRouter | `cloud/e2e/nep_openrouter.py`: vaste antwoorden voor gesprek, geheugen, spraak en transcriptie. Het logt per verzoek alleen pad, model, aanbiedersregels en het begin van de sleutel. |
-| Slingbag | `python -m slingbag --simulatie` met eigen datamap, zonder eigen OpenRouter-sleutel. `cloud/e2e/nep-piper` maakt stille spraak, zodat de slingbag zijn gewone flow doorloopt zonder stemmodel. |
-| Testscript | `cloud/e2e/rooktest.py`: praat met de API zoals de web-app dat doet en met de lokale app van de slingbag zoals een begeleider dat doet. |
+| Slingbag | `python -m slingbag --simulatie --cloud-ontwikkelen` met eigen datamap, zonder eigen OpenRouter-sleutel. Alleen met `--cloud-ontwikkelen` telt het API-adres uit de instellingen (hier de lokale API); een echte slingbag kent alleen de adressen uit `slingbag/cloud_keys.json`. `cloud/e2e/nep-piper` maakt stille spraak, zodat de slingbag zijn gewone flow doorloopt zonder stemmodel. |
+| Testscript | `cloud/e2e/rooktest.py`: praat met de API zoals de web-app dat doet en met de lokale app van de slingbag zoals een begeleider dat doet. Met de sleutel uit de datamap van de slingbag (`--pi-data`) maakt het ook ondertekende rapporten zoals een telefoon die doorgeeft, en een apparaattoken voor directe verzoeken. |
 
 ## Snel draaien
 
@@ -34,14 +34,18 @@ Elke stap print `OK` of `FOUT`; bij de eerste fout stopt de test.
 3. **Sjabloon.** Bea maakt het sjabloon Koffie zetten met twee stappen (één met een korte versie) en een afsluiting; dat is meteen versie 1. Alleen-lezen krijgt 403 bij het maken van een sjabloon.
 4. **Cliënt.** Bea maakt cliënt C-0001 aan, voegt de activiteit uit het sjabloon toe, maakt profiel Rustig (spreeksnelheid 0,9, wachttijd 90 s, korte stappen, spreekpauze 2,0 s), zet dat profiel actief met volume 60 en plant de activiteit op werkdagen om 10:30. Het voorbeeld van het instellingenpakket heeft geen fouten.
 5. **Koppelen.** Bea maakt een koppelcode. De slingbag krijgt het adres van de lokale API en vertrouwt (alleen in dev) de sleutel van deze API. De code wordt ingetypt zoals een mens dat doet: kleine letters, met een spatie in plaats van het streepje. Daarna hoort de slingbag bij C-0001 en is de code niet nog een keer te gebruiken.
-6. **Instellingenpakket.** De slingbag haalt het ondertekende pakket op, controleert het en past het toe: activiteit, profiel met spreekpauze, actief profiel, volume, planning en de naam van de gebruiker. De cloud ziet de bevestiging (ack).
-7. **Live-opdracht.** Bea opent de WebSocket voor medewerkers. Zodra de slingbag online is, stuurt ze de opdracht volume 35. De slingbag voert die uit, de cloud krijgt de bevestiging en Bea ziet `command_result` (ok) en de apparaatstatus op haar WebSocket.
-8. **Wijziging komt vanzelf door.** Bea verandert de spreeksnelheid van het profiel in de cloud. De cloud maakt een nieuw pakket en meldt dat via de WebSocket van de slingbag (`settings_available`); de slingbag haalt het op zonder dat iemand op synchroniseren drukt.
-9. **Gebruik op de slingbag.** Bea nodigt via een live-opdracht uit voor Koffie zetten, de gebruiker drukt op groen (beginnen), Bea markeert via een live-opdracht dat ze een aanwijzing gaf, en de activiteit wordt gestopt.
-10. **Hulpknop via de AI-gateway.** De slingbag staat op *hulpknop via de cloud* en heeft zelf geen sleutel. Er volgt een hulpgesprek met twee getypte beurten (simulatie zonder microfoon): "Welke dag is het vandaag?" en "Dank je, dat was het." Beide gespreksbeurten, het opwarmen, de spraak en de geheugenupdate gaan via de gateway naar de nep-OpenRouter. Gecontroleerd wordt dat elk verzoek `provider: {zdr: true, data_collection: "deny"}` en de sleutel van de cloud meestuurt, dat het gespreksmodel `anthropic/claude-sonnet-5.5` is en dat de kosten per aanroep in `/v1/ai/usage` staan. Het nepgeheugenmodel noemt de cliënt bij naam in zijn samenvatting; de slingbag moet die naam vervangen voordat iets de Pi verlaat.
-11. **Gebeurtenissen en samenvatting in de cloud.** De gebeurtenissen `uitnodiging`, `keuze`, `hulp_begeleider` en `gesprek_samenvatting` staan in de cloud. De gesprekssamenvatting bevat geen naam en geen gesprekstekst, alleen de vaste velden.
-12. **Trends.** Met de rol alleen-lezen: de aggregaten van vandaag tonen minstens één hulpgesprek, uitnodiging, gestarte activiteit en begeleiderhulp, en de begeleiderhulp per stap staat in de reeks. Het overzicht van de organisatie toont de cliënt. De vraagbox geeft een antwoord van het nepmodel. Een andere organisatie krijgt 404 op de trends van deze cliënt en op het apparaat.
-13. **Ontkoppelen.** Bea ontkoppelt het apparaat in de cloud. Bij de volgende synchronisatie weigert de cloud de slingbag, en de slingbag stopt met synchroniseren.
+6. **Opnieuw koppelen kan niet zomaar.** Met een nieuwe koppelcode weigert de gekoppelde slingbag te koppelen buiten de koppelmodus (403). Ook in de koppelmodus (in de simulatie via de app; op een echte slingbag geel en blauw 5 seconden vasthouden) weigert hij zolang hij gekoppeld is (409). Het apparaat in de cloud blijft hetzelfde.
+7. **Instellingenpakket.** De slingbag haalt het ondertekende pakket op, controleert het en past het toe: activiteit, profiel met spreekpauze, actief profiel, volume, planning en de naam van de gebruiker. Het pakket heeft `hulpknop.transcripten_delen: false`; dat komt niet in `config.json` en de slingbag meldt dat delen uit staat. De cloud ziet de bevestiging, die de slingbag als ondertekend rapport (`settings_result`) stuurt.
+8. **Live-opdracht.** Bea opent de WebSocket voor medewerkers. Zodra de slingbag online is, stuurt ze de opdracht volume 35. De slingbag voert die uit en stuurt de bevestiging en zijn status als ondertekende rapporten over zijn WebSocket. Bea ziet `command_result` (ok) en de apparaatstatus, de cloud bewaart de status (via `direct`, volume 35) en het volume van de cliënt staat nu ook op 35, zodat het volgende pakket het niet terugzet.
+9. **Doorgeven via de telefoon.** Met de sleutel van de slingbag maakt de test een statusrapport, zoals de slingbag dat via bluetooth aan de telefoon geeft. Bea geeft het door aan de relayroute (ook in de envelop `{"t":"status","report":…}`): aangenomen, en de status staat op `relay`. Geweigerd met 400: zonder handtekening, de oude kale status, een aangepaste body, een kale bevestiging en een statusrapport op de route voor bevestigingen. Een ouder rapport (een uur terug) geeft 409. Alleen-lezen krijgt 403 bij doorgeven en bij een relaytoken; Bea krijgt het relaytoken wel.
+10. **Wijziging komt vanzelf door.** Bea verandert de spreeksnelheid van het profiel in de cloud. De cloud maakt een nieuw pakket en meldt dat via de WebSocket van de slingbag (`settings_available`); de slingbag haalt het op zonder dat iemand op synchroniseren drukt.
+11. **Gebruik op de slingbag.** Bea nodigt via een live-opdracht uit voor Koffie zetten, de gebruiker drukt op groen (beginnen), Bea markeert via een live-opdracht dat ze een aanwijzing gaf, en de activiteit wordt gestopt.
+12. **Hulpknop via de AI-gateway.** De slingbag is gekoppeld en heeft zelf geen sleutel, dus de hulpknop loopt via de gateway van de cloud. Er volgt een hulpgesprek met twee getypte beurten (simulatie zonder microfoon): "Welke dag is het vandaag?" en "Dank je, dat was het." Beide gespreksbeurten, het opwarmen, de spraak en de geheugenupdate gaan via de gateway naar de nep-OpenRouter. Gecontroleerd wordt dat elk verzoek `provider: {zdr: true, data_collection: "deny"}` en de sleutel van de cloud meestuurt, dat het gespreksmodel `anthropic/claude-sonnet-5.5` is en dat de kosten per aanroep in `/v1/ai/usage` staan. De samenvatting op de slingbag heeft categorie `orientatie` en uitkomst `opgelost`, precies de waarden uit het protocol. Het nepgeheugenmodel noemt de cliënt bij naam in zijn samenvatting; de slingbag moet die naam vervangen voordat iets de Pi verlaat.
+13. **Gebeurtenissen en samenvatting in de cloud.** De gebeurtenissen `uitnodiging`, `keuze`, `hulp_begeleider` en `gesprek_samenvatting` staan in de cloud. De gesprekssamenvatting bevat geen naam en geen gesprekstekst, alleen de vaste velden.
+14. **Transcripten (opt-in).** Zolang delen uit staat, heeft de slingbag na het eerste gesprek niets gestuurd en weigert de cloud een upload met het apparaattoken (403). Bea mag delen niet aanzetten (403); de admin wel. De slingbag krijgt een nieuw pakket met `transcripten_delen: true`. Na een volgend gesprek ("Welke dag is het morgen?") staat het transcript in de cloud: de lijst zonder tekst, het transcript zelf met de beurten van gebruiker en assistent. Alleen-lezen krijgt 403 op de lijst en op het transcript. In het auditlog staan aanzetten, ontvangen, opvragen en lezen. De samenvattingen bevatten nog steeds geen gesprekstekst.
+15. **Trends.** Met de rol alleen-lezen: de aggregaten van vandaag tonen minstens één hulpgesprek, uitnodiging, gestarte activiteit en begeleiderhulp, en de begeleiderhulp per stap staat in de reeks. Het overzicht van de organisatie toont de cliënt. De vraagbox geeft een antwoord van het nepmodel. Een andere organisatie krijgt 404 op de trends van deze cliënt en op het apparaat.
+16. **AI-budget op.** De admin zet het maandbudget op 0 euro. De budgetstatus meldt dat het budget bereikt is en dat de vraagbox en de weekoverzichten stilstaan; de admin ziet het bedrag en de waarschuwing, alleen-lezen alleen dat het budget op is. De vraagbox en een handmatig weekoverzicht geven 402 (`budget_bereikt`). De hulpknop werkt door: een heel gesprek via de gateway met een samenvatting, en een direct verzoek aan de gateway geeft gewoon antwoord met alleen de header `X-Slingbag-Budget: overschreden`.
+17. **Ontkoppelen.** Bea ontkoppelt het apparaat in de cloud. Bij de volgende synchronisatie weigert de cloud de slingbag, en de slingbag stopt met synchroniseren.
 
 ## Handmatig, onderdeel voor onderdeel
 
@@ -67,11 +71,11 @@ API_ENV=dev HTTP_ADDR=127.0.0.1:8080 API_PUBLIC_URL=http://127.0.0.1:8080 \
   LOG_FORMAT=text TRENDS_SCHEDULER=uit $W/api &
 
 mkdir -p $W/stemmen && touch $W/stemmen/nl_NL-pim-medium.onnx $W/stemmen/en_US-lessac-medium.onnx
-python3 -m slingbag --simulatie --data $W/pi --piper cloud/e2e/nep-piper --stemmen $W/stemmen \
+python3 -m slingbag --simulatie --cloud-ontwikkelen --data $W/pi --piper cloud/e2e/nep-piper --stemmen $W/stemmen \
   --host 127.0.0.1 --poort 8091 --microfoon geen &
 
 python3 cloud/e2e/rooktest.py --api http://127.0.0.1:8080 --pi http://127.0.0.1:8091 \
-  --openrouter-log $W/openrouter.jsonl
+  --openrouter-log $W/openrouter.jsonl --pi-data $W/pi
 ```
 
 De web-app kan daarnaast met `cd cloud/web && VITE_API_PROXY=http://127.0.0.1:8080 npm run dev`; log in met de organisatie `rooktest-zorg`. De lokale app van de slingbag staat op http://127.0.0.1:8091.
@@ -80,7 +84,9 @@ Opruimen: stop de achtergrondprocessen (`kill %1 %2 %3`), dan `pg_ctl -D $W/pg -
 
 ## Resultaat van de laatste run
 
-Op 30 november 2026, op een Mac (Apple-chip) met Go 1.26, PostgreSQL 16 en Python 3.14 met `websockets` en `cryptography`: **13 van 13 stappen geslaagd**. Alle processen en de database waren na afloop gestopt.
+Op 30 november 2026, op een Mac (Apple-chip) met Go 1.26, PostgreSQL 16 en Python 3.14 met `websockets` en `cryptography`: **17 van 17 stappen geslaagd**, na het samenvoegen van de beveiligingsfixes voor cloud, slingbag en web-app. Alle processen en de database waren na afloop gestopt. In `api.log` en `pi.log` stond geen gesprekstekst.
+
+Bij die run bleek dat de eerste beurt van een transcript van de slingbag zelf komt (de begroeting bij het indrukken van de hulpknop); de test verwachtte eerst dat de gebruiker begon.
 
 Tijdens het bouwen van deze test kwam één echte fout boven, die nu is opgelost: de AI-gateway weigerde de gespreksverzoeken van de slingbag met 400. Sinds 0.5.1 stuurt de slingbag de systeemprompt als tekstdeel met `cache_control` (voor de promptcache), en de gateway accepteerde alleen gewone tekst. Hij accepteert nu ook tekstdelen en geeft ze ongewijzigd door.
 
@@ -92,4 +98,6 @@ Stap 8 controleert verder een koppeling die bij het samenvoegen is gelegd: na el
 - Echte AI: antwoorden, snelheid en kosten van OpenRouter. De nep-OpenRouter controleert alleen wat de gateway meestuurt.
 - De web-app in een browser: de test gebruikt dezelfde API-routes, maar klikt niet door de schermen.
 - Inloggen via Entra External ID: alleen de ontwikkel-login.
-- Opvallend tijdens de test: na de live-opdracht volume 35 zette het volgende instellingenpakket het volume terug op 60, de waarde van de cliënt in de cloud. Of een live-volume blijvend moet zijn, moeten we nog afspreken.
+- De bluetoothbrug zelf: stap 9 maakt het rapport met de sleutel van de slingbag, zoals de slingbag het via bluetooth stuurt, maar zonder echte GATT-verbinding en zonder telefoon.
+- Het knopgebaar voor de koppelmodus (geel en blauw 5 seconden): in de simulatie start de koppelmodus via de app.
+- Dat de weekoverzichten en de vraagbox nooit transcripten gebruiken: dat staat in de Go-tests (`internal/trends`), niet in de rooktest.

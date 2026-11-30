@@ -34,6 +34,9 @@ Nodig: de Azure CLI (`az`) met Bicep, `psql` en rechten om rollen toe te wijzen 
    export SLINGBAG_PG_APP_PASSWORD="$(openssl rand -base64 24)"
    export SLINGBAG_OIDC_ISSUER="https://<tenant>.ciamlogin.com/<tenant-id>/v2.0"
    export SLINGBAG_OIDC_AUDIENCE="<client-id van de API-registratie>"
+   # Alleen als de tokens van Entra External ID geen email_verified=true meesturen: dan de issuer
+   # hierboven, anders koppelt een eerste login geen uitnodiging. Leeg laten als de claim er wel is.
+   export SLINGBAG_OIDC_TRUST_EMAIL_ISSUERS=""
    export SLINGBAG_OPENROUTER_API_KEY="<sleutel>"   # mag leeg blijven; dan geven de AI-routes 503
    ```
 
