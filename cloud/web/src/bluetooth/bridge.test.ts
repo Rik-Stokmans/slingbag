@@ -70,7 +70,11 @@ describe("brug: instellingen", () => {
     await tick();
     const acks = callsTo(`POST /v1/relay/devices/${DEVICE}/settings-ack`);
     expect(acks).toHaveLength(1);
-    expect(JSON.parse(acks[0]!.body)).toEqual({ version: 4, result: "toegepast" });
+    // De ondertekende melding van de slingbag gaat byte voor byte door, met handtekening en witruimte.
+    const report = sim.sentReports.find((r) => r.includes('"settings_result"'))!;
+    expect(acks[0]!.body).toBe(report);
+    expect(JSON.parse(acks[0]!.body)).toMatchObject({ t: "settings_result", version: 4, result: "toegepast", device_id: DEVICE });
+    expect(JSON.parse(acks[0]!.body).signature).toBeTruthy();
     bridge.stop();
   });
 
@@ -204,9 +208,35 @@ describe("brug: opdrachten en status", () => {
     await tick();
     expect(sim.volume).toBe(50);
     const acks = callsTo(`POST /v1/relay/devices/${DEVICE}/command-acks`);
-    expect(acks.map((a) => JSON.parse(a.body))).toEqual([
-      { cmd_id: "c0ffee00-1111-4222-8333-444455556666", result: "ok", message: "Uitgevoerd." },
-    ]);
+    expect(acks).toHaveLength(1);
+    // Precies de tekst van de slingbag, niet opnieuw opgebouwd.
+    expect(acks[0]!.body).toBe(sim.sentReports.find((r) => r.includes('"ack"')));
+    expect(JSON.parse(acks[0]!.body)).toMatchObject({
+      t: "ack",
+      cmd_id: "c0ffee00-1111-4222-8333-444455556666",
+      result: "ok",
+      message: "Uitgevoerd.",
+      device_id: DEVICE,
+      signature: expect.any(String),
+    });
+  });
+
+  it("kort een ondertekende melding niet in en herschrijft niets", async () => {
+    const sim = new SimulatedSlingbag({ deviceId: DEVICE });
+    const { api, callsTo } = fakeApi({
+      [`POST /v1/relay/devices/${DEVICE}/command-acks`]: () => new Response(null, { status: 204 }),
+    });
+    const bridge = new Bridge(api, await connect(sim), DEVICE);
+    bridge.start();
+    // Lange melding met tekens buiten ASCII: vroeger kortte de app die in tot 300 tekens.
+    sim.report({ t: "ack", cmd_id: "c0ffee00-1111-4222-8333-444455556666", result: "fout", message: `Speaker niet gevonden – ${"é".repeat(400)}` });
+    await tick();
+    await tick();
+    const acks = callsTo(`POST /v1/relay/devices/${DEVICE}/command-acks`);
+    expect(acks).toHaveLength(1);
+    expect(acks[0]!.body).toBe(sim.sentReports[0]);
+    expect(new TextEncoder().encode(acks[0]!.body)).toEqual(new TextEncoder().encode(sim.sentReports[0]!));
+    bridge.stop();
   });
 
   it("schrijft niet via bluetooth als de cloud het via de WebSocket bezorgt", async () => {
@@ -249,9 +279,10 @@ describe("brug: opdrachten en status", () => {
     await new Promise((resolve) => setTimeout(resolve, 80));
     const posted = callsTo(`POST /v1/relay/devices/${DEVICE}/status`);
     expect(posted).toHaveLength(2);
-    // De laatste stand gaat mee, zonder het veld t.
-    expect(JSON.parse(posted[1]!.body)).toMatchObject({ volume: 20, settings_version: 0 });
-    expect(JSON.parse(posted[1]!.body)).not.toHaveProperty("t");
+    // De laatste stand gaat mee, precies zoals de slingbag hem ondertekende (inclusief het veld t).
+    expect(posted[0]!.body).toBe(sim.sentReports[0]);
+    expect(posted[1]!.body).toBe(sim.sentReports[2]);
+    expect(JSON.parse(posted[1]!.body)).toMatchObject({ t: "status", volume: 20, settings_version: 0, device_id: DEVICE });
     bridge.stop();
   });
 });

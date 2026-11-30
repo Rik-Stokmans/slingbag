@@ -2,6 +2,7 @@
 // slingbag opnieuw te kiezen.
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useAuth } from "../auth/AuthContext";
+import { usePermissions } from "../auth/permissions";
 import { Bridge } from "./bridge";
 import { SlingbagConnection } from "./connection";
 import { WebBluetoothLink, type BleLink } from "./link";
@@ -16,6 +17,7 @@ interface BluetoothState {
   conn: SlingbagConnection | null;
   info: DeviceInfo | null;
   deviceName: string | null;
+  /** Brug naar de cloud; alleen voor begeleiders en beheerders (doorgeven vraagt die rol). */
   bridge: Bridge | null;
   error: string | null;
   /** Demomodus: een nagebootste slingbag is beschikbaar. */
@@ -40,6 +42,7 @@ export interface BluetoothProviderProps {
 
 export function BluetoothProvider({ children, requestLink, createDemoLink, support: fixedSupport }: BluetoothProviderProps) {
   const { api } = useAuth();
+  const { canEdit } = usePermissions();
   const [support, setSupport] = useState<BluetoothSupport | null>(fixedSupport ?? null);
   const [conn, setConn] = useState<SlingbagConnection | null>(null);
   const [info, setInfo] = useState<DeviceInfo | null>(null);
@@ -57,7 +60,11 @@ export function BluetoothProvider({ children, requestLink, createDemoLink, suppo
     };
   }, [fixedSupport]);
 
-  const bridge = useMemo(() => (conn && info?.device_id ? new Bridge(api, conn, info.device_id) : null), [api, conn, info?.device_id]);
+  // Met de rol 'alleen lezen' geen brug: dan gaat er niets van of naar de slingbag via deze telefoon.
+  const bridge = useMemo(
+    () => (canEdit && conn && info?.device_id ? new Bridge(api, conn, info.device_id) : null),
+    [api, canEdit, conn, info?.device_id],
+  );
 
   useEffect(() => {
     if (!bridge) return;

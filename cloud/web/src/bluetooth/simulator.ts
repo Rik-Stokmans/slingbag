@@ -1,7 +1,9 @@
 // Nagebootste slingbag (GATT-server) voor de tests en de demomodus. Gebruikt dezelfde frames als de
 // echte Pi (8.3), zodat knippen en plakken aan beide kanten wordt getest. De simulator controleert
 // apparaat-id, versies, vervaltijden en herhaalde opdrachten, maar geen Ed25519-handtekeningen: dat
-// doet de Pi zelf met zijn vertrouwde cloudsleutels.
+// doet de Pi zelf met zijn vertrouwde cloudsleutels. Meldingen voor de cloud (status, ack,
+// settings_result) krijgen net als bij de Pi een handtekening van het apparaat; hier een nepwaarde,
+// in een tekstvorm met witruimte, zodat de tests zien dat de telefoon ze byte voor byte doorgeeft.
 import type { Schemas } from "../api/client";
 import { Reassembler, decodeText, encodeFrame, encodeJson, encodeMessage, nextMsgId } from "./framing";
 import type { BleLink } from "./link";
@@ -45,6 +47,8 @@ export class SimulatedSlingbag implements BleLink {
   readonly executedCommands: Schemas["CommandToken"][] = [];
   readonly received: { name: CharacteristicName; text: string }[] = [];
   readonly writtenFrames: { name: CharacteristicName; bytes: Uint8Array }[] = [];
+  /** Teksten van alle ondertekende meldingen, precies zoals verstuurd (voor de tests). */
+  readonly sentReports: string[] = [];
   private readonly options: SimulatorOptions;
   private readonly assemblers = new Map<CharacteristicName, Reassembler>();
   private readonly readQueues = new Map<CharacteristicName, Uint8Array[]>();
@@ -182,14 +186,26 @@ export class SimulatedSlingbag implements BleLink {
 
   /** Stuurt een notify op status, in frames van max_chunk. */
   notify(message: unknown) {
-    for (const frame of this.frames(JSON.stringify(message))) {
+    this.notifyText(JSON.stringify(message));
+  }
+
+  /** Stuurt een melding voor de cloud met een (nep)handtekening van het apparaat. */
+  report(message: Record<string, unknown>) {
+    const signed = { ...message, device_id: this.deviceId, signature: `sim-${String(message.t)}-${this.sentReports.length + 1}` };
+    const text = JSON.stringify(signed, null, 1);
+    this.sentReports.push(text);
+    this.notifyText(text);
+  }
+
+  private notifyText(text: string) {
+    for (const frame of this.frames(text)) {
       for (const subscriber of [...this.subscribers]) subscriber(frame);
     }
   }
 
   /** Stuurt een statusmelding, zoals de Pi bij een toestandswijziging doet. */
   emitStatus() {
-    this.notify({ t: "status", ...this.status() });
+    this.report({ t: "status", ...this.status() });
   }
 
   private handle(name: CharacteristicName, text: string, msgId: number) {
@@ -220,24 +236,24 @@ export class SimulatedSlingbag implements BleLink {
     if (pkg.device_id !== this.deviceId) errors.push("Pakket is voor een ander apparaat.");
     if (!(pkg.version > this.settingsVersion)) errors.push(`Versie ${pkg.version} is niet nieuwer dan ${this.settingsVersion}.`);
     if (errors.length) {
-      this.notify({ t: "settings_result", version: pkg.version, result: "geweigerd", errors });
+      this.report({ t: "settings_result", version: pkg.version, result: "geweigerd", errors });
       return;
     }
     this.settingsVersion = pkg.version;
     this.appliedPayload = pkg.payload;
     if (typeof pkg.payload?.volume === "number") this.volume = pkg.payload.volume;
     if (typeof pkg.payload?.profiel === "string") this.profile = pkg.payload.profiel;
-    this.notify({ t: "settings_result", version: pkg.version, result: "toegepast", errors: [] });
+    this.report({ t: "settings_result", version: pkg.version, result: "toegepast", errors: [] });
   }
 
   private handleCommand(token: Schemas["CommandToken"]) {
     const ack = (result: Schemas["CommandAck"]["result"], message: string) => {
       this.seenCommands.set(token.cmd_id, JSON.stringify({ result, message }));
-      this.notify({ t: "ack", cmd_id: token.cmd_id, result, message });
+      this.report({ t: "ack", cmd_id: token.cmd_id, result, message });
     };
     const seen = this.seenCommands.get(token.cmd_id);
     if (seen) {
-      this.notify({ t: "ack", cmd_id: token.cmd_id, ...(JSON.parse(seen) as object) });
+      this.report({ t: "ack", cmd_id: token.cmd_id, ...(JSON.parse(seen) as object) });
       return;
     }
     if (!token.signature || token.device_id !== this.deviceId) return ack("geweigerd", "Opdracht is niet voor deze slingbag.");

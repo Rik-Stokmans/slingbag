@@ -1,6 +1,7 @@
 // Brugmodus: de telefoon geeft berichten door tussen cloud en slingbag (docs/protocol.md 8.5 en 8.6).
-// De telefoon verandert niets: pakketten en batches gaan als ongewijzigde tekst door, want ze zijn
-// ondertekend door de cloud of door het apparaat.
+// De telefoon verandert niets: pakketten, batches en meldingen van de slingbag (status, bevestigingen)
+// gaan als ongewijzigde tekst door, want ze zijn ondertekend door de cloud of door het apparaat.
+// Alleen een begeleider of beheerder mag doorgeven; de app maakt de brug voor andere rollen niet aan.
 import { errorMessage, type ApiClient, type Schemas } from "../api/client";
 import type { SlingbagConnection } from "./connection";
 import type { Notification, SettingsVersion } from "./protocol";
@@ -52,7 +53,8 @@ export class Bridge {
   private readonly logBatchSize: number;
   private offNotify: (() => void) | null = null;
   private lastStatusSent = Number.NEGATIVE_INFINITY;
-  private pendingStatus: Schemas["DeviceStatus"] | null = null;
+  /** Laatste statusmelding als ruwe tekst (ondertekend door de slingbag). */
+  private pendingStatus: string | null = null;
   private statusTimer: ReturnType<typeof setTimeout> | null = null;
   private relayToken: { token: Schemas["RelayToken"]; fetchedAt: number } | null = null;
   private readonly logListeners = new Set<(entries: BridgeLogEntry[]) => void>();
@@ -79,8 +81,8 @@ export class Bridge {
   /** Begint met doorgeven van notifies (status, ack, settings_result) naar de cloud. */
   start() {
     if (this.offNotify) return;
-    this.offNotify = this.conn.onNotification((message) => {
-      void this.forward(message);
+    this.offNotify = this.conn.onNotification((message, raw) => {
+      void this.forward(message, raw);
     });
     this.note("info", "Brug actief: meldingen van de slingbag gaan naar de cloud.");
   }
@@ -107,22 +109,29 @@ export class Bridge {
     return { params: { path: { deviceId: this.deviceId } } };
   }
 
-  private async forward(message: Notification) {
+  /**
+   * Geeft een melding van de slingbag door aan de cloud. De body is precies de tekst die de slingbag
+   * stuurde (met zijn handtekening); de cloud controleert die. Niets inkorten of herschrijven.
+   */
+  private async forward(message: Notification, raw: string) {
     try {
       if (message.t === "status") {
         if (!this.forwardStatus) return;
-        const { t: _t, ...status } = message;
-        this.queueStatus(status);
+        this.queueStatus(raw);
       } else if (message.t === "ack") {
-        const body: Schemas["CommandAck"] = { cmd_id: message.cmd_id, result: message.result };
-        if (message.message) body.message = message.message.slice(0, 300);
-        const { error } = await this.api.POST("/v1/relay/devices/{deviceId}/command-acks", { ...this.params(), body });
+        const { error } = await this.api.POST("/v1/relay/devices/{deviceId}/command-acks", {
+          ...this.params(),
+          body: message as unknown as Schemas["CommandAck"],
+          bodySerializer: () => raw, // ongewijzigd doorgeven
+        });
         if (error) throw new BridgeError(errorMessage(error));
         this.note(message.result === "ok" ? "ok" : "fout", `Opdracht bevestigd door de slingbag: ${message.result}.`);
       } else if (message.t === "settings_result") {
-        const body: Schemas["SettingsAck"] = { version: message.version, result: message.result };
-        if (message.errors?.length) body.errors = message.errors.slice(0, 20).map((e) => e.slice(0, 300));
-        const { error } = await this.api.POST("/v1/relay/devices/{deviceId}/settings-ack", { ...this.params(), body });
+        const { error } = await this.api.POST("/v1/relay/devices/{deviceId}/settings-ack", {
+          ...this.params(),
+          body: message as unknown as Schemas["SettingsAck"],
+          bodySerializer: () => raw, // ongewijzigd doorgeven
+        });
         if (error) throw new BridgeError(errorMessage(error));
         this.note(
           message.result === "toegepast" ? "ok" : "fout",
@@ -136,8 +145,8 @@ export class Bridge {
     }
   }
 
-  private queueStatus(status: Schemas["DeviceStatus"]) {
-    this.pendingStatus = status;
+  private queueStatus(raw: string) {
+    this.pendingStatus = raw;
     const wait = this.lastStatusSent + this.statusIntervalMs - this.now();
     if (wait <= 0) {
       void this.flushStatus();
@@ -150,11 +159,15 @@ export class Bridge {
   }
 
   private async flushStatus() {
-    const status = this.pendingStatus;
-    if (!status) return;
+    const raw = this.pendingStatus;
+    if (!raw) return;
     this.pendingStatus = null;
     this.lastStatusSent = this.now();
-    const { error } = await this.api.POST("/v1/relay/devices/{deviceId}/status", { ...this.params(), body: status });
+    const { error } = await this.api.POST("/v1/relay/devices/{deviceId}/status", {
+      ...this.params(),
+      body: JSON.parse(raw) as Schemas["DeviceStatus"],
+      bodySerializer: () => raw, // ongewijzigd doorgeven
+    });
     if (error) this.note("fout", `Status doorgeven mislukt: ${errorMessage(error)}`);
   }
 

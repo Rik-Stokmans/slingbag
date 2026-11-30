@@ -4,7 +4,6 @@ import { BrowserRouter } from "react-router";
 import { registerSW } from "virtual:pwa-register";
 import { AppRoutes, type AppRoutesProps } from "./App";
 import { AuthProvider } from "./auth/AuthContext";
-import { apiMode } from "./config";
 import "./styles.css";
 import "./app.css";
 
@@ -13,7 +12,9 @@ async function start() {
   if (!root) throw new Error("element #root ontbreekt");
 
   let options: AppRoutesProps = {};
-  if (apiMode() === "mock") {
+  // Rechtstreeks import.meta.env (geen functieaanroep): Vite vult de waarde bij het bouwen in, zodat
+  // de productiebouw dit blok en de nep-API helemaal weglaat (scripts/controleer-productiebouw.mjs).
+  if (import.meta.env.VITE_API_MODE === "mock") {
     // Demomodus: de nep-API draait in de browser (MSW). Alleen dan wordt die code geladen.
     // De service worker van MSW en die van de PWA kunnen niet samen; in de demo dus geen PWA-cache.
     const [{ startMockApi }, { mockLive }, { createDemoSlingbag }] = await Promise.all([

@@ -1,5 +1,7 @@
 /// <reference types="vitest/config" />
-import { defineConfig } from "vite";
+import { rm } from "node:fs/promises";
+import { resolve } from "node:path";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 
@@ -7,9 +9,30 @@ import { VitePWA } from "vite-plugin-pwa";
 // zodat de browser geen CORS nodig heeft. In productie zet je VITE_API_BASE.
 const apiTarget = process.env.VITE_API_PROXY ?? "http://localhost:8080";
 
-// Code van de nep-API (src/mocks en MSW) komt in chunks met het voorvoegsel "mock-". De echte
-// app laadt die nooit, dus ze gaan alleen in de PWA-precache bij de demobouw (--mode demo).
+// Code van de nep-API (src/mocks en MSW) komt in chunks met het voorvoegsel "mock-". In de
+// productiebouw laat Vite die code helemaal weg (main.tsx kijkt rechtstreeks naar VITE_API_MODE); voor
+// het geval er toch iets doorheen glipt, gaan mock-chunks en de MSW-worker nooit in de PWA-precache.
+// Alleen de demobouw (--mode demo) gebruikt ze. scripts/controleer-productiebouw.mjs controleert dit.
 const isMockModule = (id: string) => id.includes("/src/mocks/") || id.includes("/node_modules/msw/");
+
+/** Bestanden en chunks van de nep-API die nooit in de precache van de echte app mogen. */
+export const mockGlobIgnores = ["**/assets/mock-*.js", "**/mockServiceWorker.js"];
+
+/** Haalt de service worker van MSW (uit public/) weg uit de productiebouw; alleen de demo heeft hem nodig. */
+function zonderMswWorker(mode: string): Plugin {
+  let outDir = "dist";
+  return {
+    name: "slingbag:zonder-msw-worker",
+    apply: "build",
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    async writeBundle() {
+      if (mode === "demo") return;
+      await rm(resolve(outDir, "mockServiceWorker.js"), { force: true });
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => ({
   build: {
@@ -25,6 +48,7 @@ export default defineConfig(({ mode }) => ({
   },
   plugins: [
     react(),
+    zonderMswWorker(mode),
     VitePWA({
       registerType: "autoUpdate",
       includeAssets: ["icon.svg"],
@@ -42,7 +66,7 @@ export default defineConfig(({ mode }) => ({
       workbox: {
         // API-verzoeken nooit uit de cache: altijd actuele gegevens.
         navigateFallbackDenylist: [/^\/v1\//],
-        globIgnores: mode === "demo" ? [] : ["**/assets/mock-*.js", "mockServiceWorker.js"],
+        globIgnores: mode === "demo" ? [] : mockGlobIgnores,
         runtimeCaching: [],
       },
     }),

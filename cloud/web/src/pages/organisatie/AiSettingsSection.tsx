@@ -1,5 +1,8 @@
-// AI-instellingen van de organisatie (modellen per taak, budget) en het gebruik van de afgelopen 30 dagen.
+// AI-instellingen van de organisatie (modellen per taak, zonder dataopslag, budget, bewaartermijn van
+// transcripten) en het gebruik van de afgelopen 30 dagen.
 import { useState, type FormEvent } from "react";
+import { aanvulling, DEFAULT_TRANSCRIPT_DAYS, type AiBudgetStatus, type AiSettingsInputMetAanvulling } from "../../api/aanvullingen";
+import { notifyBudgetChanged, useAiBudget } from "../../api/budget";
 import type { Schemas } from "../../api/client";
 import { unwrap, useAction, useLoad } from "../../api/useApi";
 import { useAuth } from "../../auth/AuthContext";
@@ -29,7 +32,8 @@ const usageLabels: Record<string, string> = {
 export function AiSettingsSection() {
   const { api } = useAuth();
   const { isAdmin } = usePermissions();
-  const settings = useLoad(() => api.GET("/v1/ai/settings"), [api]);
+  const settings = useLoad(() => aanvulling(api).GET("/v1/ai/settings"), [api]);
+  const budget = useAiBudget(isAdmin);
   const models = useLoad(() => api.GET("/v1/ai/models"), [api]);
   const usage = useLoad(
     () =>
@@ -39,15 +43,16 @@ export function AiSettingsSection() {
     [api],
   );
   const action = useAction();
-  const [draft, setDraft] = useState<Schemas["AiSettingsInput"] | null>(null);
+  const [draft, setDraft] = useState<AiSettingsInputMetAanvulling | null>(null);
 
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!draft) return;
-    const saved = await action.run(() => unwrap(api.PUT("/v1/ai/settings", { body: draft })), "AI-instellingen opgeslagen.");
+    const saved = await action.run(() => unwrap(aanvulling(api).PUT("/v1/ai/settings", { body: draft })), "AI-instellingen opgeslagen.");
     if (saved) {
       settings.setData(saved);
       setDraft(null);
+      notifyBudgetChanged();
     }
   }
 
@@ -58,11 +63,14 @@ export function AiSettingsSection() {
   };
 
   return (
-    <Section title="AI voor de hulpknop">
+    <Section title="AI voor de hulpknop" id="ai-instellingen">
       <p className="muted">
-        Gesprekken lopen via de AI-gateway van het platform, altijd zonder opslag bij de aanbieder. Transcripties en
-        herinneringen blijven op de slingbag; de cloud krijgt per gesprek alleen een korte samenvatting.
+        Zodra een slingbag gekoppeld is, lopen de gesprekken van de hulpknop via de AI-gateway van het platform. De gateway
+        gebruikt alleen aanbieders die niets bewaren en logt of bewaart de inhoud van gesprekken niet. Herinneringen blijven op
+        de slingbag. De cloud krijgt per gesprek een korte samenvatting; letterlijke transcripten alleen bij cliënten waarvoor
+        een beheerder ‘Transcripten delen’ heeft aangezet.
       </p>
+      {isAdmin && budget.data && <BudgetStatus status={budget.data} />}
       <LoadGate state={settings}>
         {(data) =>
           draft ? (
@@ -99,7 +107,11 @@ export function AiSettingsSection() {
                     </select>
                   )}
                 </Field>
-                <Field label="Maandbudget in euro (leeg = geen grens)" error={action.fields.monthly_budget_eur}>
+                <Field
+                  label="Maandbudget in euro (leeg = geen grens)"
+                  hint="Is het budget op, dan stoppen alleen de vraagbox en de automatische weekoverzichten. De hulpknop werkt door."
+                  error={action.fields.monthly_budget_eur}
+                >
                   {(p) => (
                     <input
                       {...p}
@@ -108,6 +120,23 @@ export function AiSettingsSection() {
                       step={1}
                       value={draft.monthly_budget_eur ?? ""}
                       onChange={(e) => setDraft({ ...draft, monthly_budget_eur: e.target.value === "" ? null : Number(e.target.value) })}
+                    />
+                  )}
+                </Field>
+                <Field
+                  label="Bewaartermijn transcripten (dagen)"
+                  hint="Gedeelde transcripten worden daarna automatisch verwijderd. Tussen 1 en 90 dagen."
+                  error={action.fields.transcript_bewaartermijn_dagen}
+                >
+                  {(p) => (
+                    <input
+                      {...p}
+                      type="number"
+                      min={1}
+                      max={90}
+                      step={1}
+                      value={draft.transcript_bewaartermijn_dagen ?? DEFAULT_TRANSCRIPT_DAYS}
+                      onChange={(e) => setDraft({ ...draft, transcript_bewaartermijn_dagen: Number(e.target.value) })}
                     />
                   )}
                 </Field>
@@ -131,8 +160,16 @@ export function AiSettingsSection() {
                   </div>
                 ))}
                 <div className="fact">
+                  <dt>Alleen aanbieders zonder dataopslag (ZDR)</dt>
+                  <dd>{data.zdr_only ? "Altijd aan" : "Uit"}</dd>
+                </div>
+                <div className="fact">
                   <dt>Maandbudget</dt>
-                  <dd>{data.monthly_budget_eur == null ? "Geen grens" : `€ ${formatNumber(data.monthly_budget_eur)}`}</dd>
+                  <dd>{data.monthly_budget_eur == null ? "Geen grens" : `€ ${formatNumber(data.monthly_budget_eur, 2)}`}</dd>
+                </div>
+                <div className="fact">
+                  <dt>Bewaartermijn transcripten</dt>
+                  <dd>{data.transcript_bewaartermijn_dagen ?? DEFAULT_TRANSCRIPT_DAYS} dagen</dd>
                 </div>
               </dl>
               {isAdmin && (
@@ -148,6 +185,7 @@ export function AiSettingsSection() {
                       trends_model: data.trends_model,
                       reasoning_effort: data.reasoning_effort,
                       monthly_budget_eur: data.monthly_budget_eur ?? null,
+                      transcript_bewaartermijn_dagen: data.transcript_bewaartermijn_dagen ?? DEFAULT_TRANSCRIPT_DAYS,
                     })
                   }
                 >
@@ -201,5 +239,17 @@ export function AiSettingsSection() {
         )}
       </LoadGate>
     </Section>
+  );
+}
+
+function BudgetStatus({ status }: { status: AiBudgetStatus }) {
+  if (status.monthly_budget_eur == null) {
+    return <p className="small">Deze maand uitgegeven: € {formatNumber(status.spent_eur, 2)}. Er is geen maandbudget ingesteld.</p>;
+  }
+  return (
+    <p className={status.exceeded ? "warning" : "small"} role={status.exceeded ? "status" : undefined}>
+      Deze maand uitgegeven: € {formatNumber(status.spent_eur, 2)} van € {formatNumber(status.monthly_budget_eur, 2)}.
+      {status.exceeded && " Het budget is op: de vraagbox en de automatische weekoverzichten staan stil. De hulpknop werkt door."}
+    </p>
   );
 }

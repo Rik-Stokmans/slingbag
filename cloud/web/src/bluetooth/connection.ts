@@ -14,7 +14,11 @@ import {
 import type { BleLink } from "./link";
 import { maxBytesFor, type CharacteristicName, type DeviceInfo, type Notification } from "./protocol";
 
-export type NotificationListener = (message: Notification) => void;
+/**
+ * Luistert naar notifies. `raw` is de tekst precies zoals de slingbag hem stuurde: meldingen voor de
+ * cloud zijn door het apparaat ondertekend en moeten byte voor byte worden doorgegeven.
+ */
+export type NotificationListener = (message: Notification, raw: string) => void;
 
 export interface ConnectionOptions {
   /** Begin-msg_id; standaard willekeurig zodat een nieuwe verbinding niet met een oud bericht botst. */
@@ -105,9 +109,10 @@ export class SlingbagConnection {
     try {
       const result = this.statusAssembler.push(value);
       if (result.kind !== "compleet") return;
-      const message = JSON.parse(decodeText(result.data)) as Notification;
+      const raw = decodeText(result.data);
+      const message = JSON.parse(raw) as Notification;
       if (!message || typeof message !== "object" || typeof message.t !== "string") return;
-      for (const listener of [...this.listeners]) listener(message);
+      for (const listener of [...this.listeners]) listener(message, raw);
     } catch (err) {
       this.notifyErrors.push(err instanceof Error ? err.message : String(err));
     }
