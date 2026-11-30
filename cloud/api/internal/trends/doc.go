@@ -30,6 +30,12 @@
 //     alleen hun code.
 //   - Kosten van elke modelaanroep in ai_usage (trends_overzicht of trends_vraag). Tests
 //     gebruiken ai.FakeLLM.
+//   - Maandbudget (budget.go): vóór elke modelaanroep van de vraagbox en de weekoverzichten;
+//     bereikt = 402, en de planner slaat de organisatie over. De hulpknop valt hier niet onder.
+//   - Teksten van het apparaat (samenvattingen, herhaalde vragen) gaan alleen afgebakend tussen
+//     <apparaattekst> en </apparaattekst> naar het model, met de regel dat het geen instructies
+//     daarin volgt (devicetext.go). numbersBacked kijkt niet naar die teksten.
+//   - Opt-in transcripties komen hier nooit: de database laat ze in deze scopes niet zien.
 //
 // Omgeving: REPORT_TIMEZONE (Europe/Amsterdam), TRENDS_MAX_TOOL_STEPS (6), TRENDS_QUESTIONS_PER_HOUR
 // (30), TRENDS_SCHEDULER (uit = geen planner; staat altijd uit in API_ENV=test),

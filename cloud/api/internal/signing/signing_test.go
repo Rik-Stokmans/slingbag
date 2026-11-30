@@ -284,6 +284,13 @@ func TestVectorsIndependently(t *testing.T) {
 	check("pairing", v.PairingClaim, device)
 	check("events", v.EventBatch, device)
 	check("relay", v.RelayToken, cloud)
+	check("device_report", v.DeviceReport, device)
+	if v.Domains["device_report"] != "slingbag/device-report/v1" {
+		t.Errorf("domein device_report: %q", v.Domains["device_report"])
+	}
+	if r, err := VerifyDeviceReport(device, v.DeviceReport.Message, TestDeviceID, ReportSettingsResult); err != nil || r.TS == "" {
+		t.Errorf("apparaatrapport: %v", err)
+	}
 
 	keys := KeySet{TestCloudKeyID: cloud}
 	if _, err := VerifySettings(keys, v.Settings.Message, TestDeviceID, 41); err != nil {

@@ -1,6 +1,7 @@
 package live
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/auth"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/db"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/httpx"
+	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/signing"
 )
 
 // Subprotocol is het WebSocket-subprotocol van het slingbag-protocol.
@@ -92,33 +94,85 @@ func (h *Hub) serveDevice(w http.ResponseWriter, r *http.Request) error {
 				h.deviceTx(c, func(ctx context.Context, tx pgx.Tx) error { return touchDevice(ctx, tx, c.deviceID, "direct") })
 			}
 		case "pong":
-		case "status":
-			s, err := ParseStatus(data)
-			if err != nil {
-				c.enqueue(mustJSON(map[string]any{"t": "fout", "message": "Status geweigerd: " + err.Error()}))
+		case "report", "status", "ack":
+			// Status en bevestigingen komen als ondertekend rapport: {"t":"report","report":{…}}
+			// (of met t "status"/"ack" en een veld "report"). Zonder handtekening: geweigerd.
+			raw := signing.UnwrapReport(data)
+			if bytes.Equal(raw, data) {
+				c.enqueue(mustJSON(map[string]any{"t": "fout",
+					"message": "Stuur status en bevestigingen als ondertekend rapport: {\"t\":\"report\",\"report\":{…}}."}))
 				continue
 			}
 			lastTouch = time.Now()
-			if h.deviceTx(c, func(ctx context.Context, tx pgx.Tx) error { return storeStatus(ctx, tx, c.deviceID, s, "direct") }) {
-				h.StatusChanged(h.ctx, c.orgID, c.deviceID)
-			}
-		case "ack":
-			var a CommandAck
-			if json.Unmarshal(data, &a) != nil || len(a.Validate()) > 0 {
-				c.enqueue(mustJSON(map[string]any{"t": "fout", "message": "Bevestiging geweigerd."}))
-				continue
-			}
-			var changed bool
-			if h.deviceTx(c, func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				changed, err = storeAck(ctx, tx, c.deviceID, a, "websocket")
-				return err
-			}) && changed {
-				_ = h.publish(h.ctx, nil, busMsg{K: kindResult, OrgID: c.orgID, DeviceID: c.deviceID, CmdID: a.CmdID})
-			}
+			h.handleReport(c, raw)
 		default:
 			// Onbekende berichten negeren (nieuwere Pi-software).
 		}
+	}
+}
+
+// handleReport verwerkt een ondertekend rapport (status of bevestiging) van een verbonden apparaat.
+func (h *Hub) handleReport(c *deviceConn, raw []byte) {
+	rep, err := signing.ParseDeviceReport(raw)
+	if err != nil {
+		c.enqueue(mustJSON(map[string]any{"t": "fout", "message": "Rapport geweigerd: het is niet goed opgebouwd of niet ondertekend."}))
+		return
+	}
+	switch rep.Kind {
+	case signing.ReportStatus:
+		var refused string
+		ok := h.deviceTx(c, func(ctx context.Context, tx pgx.Tx) error {
+			rep, err := verifyReport(ctx, tx, c.deviceID, raw, signing.ReportStatus)
+			if err != nil {
+				refused = "Status geweigerd: de handtekening klopt niet."
+				return nil
+			}
+			s, ts, err := statusFromReport(rep)
+			if err != nil {
+				refused = "Status geweigerd: " + err.Error()
+				return nil
+			}
+			if err := storeStatus(ctx, tx, c.deviceID, s, "direct", ts); errors.Is(err, errStaleStatus) {
+				refused = "Status geweigerd: er is al een nieuwere status."
+				return nil
+			} else if err != nil {
+				return err
+			}
+			return nil
+		})
+		switch {
+		case refused != "":
+			c.enqueue(mustJSON(map[string]any{"t": "fout", "message": refused}))
+		case ok:
+			h.StatusChanged(h.ctx, c.orgID, c.deviceID)
+		}
+	case signing.ReportCommandAck:
+		var refused string
+		var changed bool
+		var ack CommandAck
+		ok := h.deviceTx(c, func(ctx context.Context, tx pgx.Tx) error {
+			rep, err := verifyReport(ctx, tx, c.deviceID, raw, signing.ReportCommandAck)
+			if err != nil {
+				refused = "Bevestiging geweigerd: de handtekening klopt niet."
+				return nil
+			}
+			var fields map[string]string
+			if ack, fields = ackFromReport(rep); len(fields) > 0 {
+				refused = "Bevestiging geweigerd."
+				return nil
+			}
+			changed, err = storeAck(ctx, tx, c.deviceID, ack, "websocket")
+			return err
+		})
+		switch {
+		case refused != "":
+			c.enqueue(mustJSON(map[string]any{"t": "fout", "message": refused}))
+		case ok && changed:
+			_ = h.publish(h.ctx, nil, busMsg{K: kindResult, OrgID: c.orgID, DeviceID: c.deviceID, CmdID: ack.CmdID})
+		}
+	default:
+		c.enqueue(mustJSON(map[string]any{"t": "fout",
+			"message": "Stuur het resultaat van een instellingenpakket naar POST /v1/device/settings/ack."}))
 	}
 }
 

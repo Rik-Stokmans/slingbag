@@ -62,11 +62,28 @@ func (l *limiter) allow(key string) (bool, int) {
 
 // clientIP geeft het IP-adres van de aanvrager. Achter een proxy (bijvoorbeeld Azure Container
 // Apps) is RemoteAddr de proxy; zet dan TRUST_PROXY_HEADERS=1 om X-Forwarded-For te gebruiken.
-func clientIP(r *http.Request, trustProxy bool) string {
+//
+// Alleen de rechterkant van X-Forwarded-For is te vertrouwen: elke vertrouwde proxy voegt het
+// adres waar hij het verzoek van kreeg achteraan toe, en alles links daarvan kan de aanvrager
+// zelf hebben meegestuurd. Met hops vertrouwde proxy's (TRUSTED_PROXY_HOPS, standaard 1) is de
+// aanvrager dus de hops-de waarde van rechts. Staan er minder waarden dan hops, dan geldt de
+// meest linkse (die is dan ook door een vertrouwde proxy gezet).
+func clientIP(r *http.Request, trustProxy bool, hops int) string {
 	if trustProxy {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first, _, _ := strings.Cut(xff, ",")
-			if ip := net.ParseIP(strings.TrimSpace(first)); ip != nil {
+		if hops < 1 {
+			hops = 1
+		}
+		var entries []string
+		for _, h := range r.Header.Values("X-Forwarded-For") {
+			for _, part := range strings.Split(h, ",") {
+				if p := strings.TrimSpace(part); p != "" {
+					entries = append(entries, p)
+				}
+			}
+		}
+		if len(entries) > 0 {
+			i := max(len(entries)-hops, 0)
+			if ip := net.ParseIP(entries[i]); ip != nil {
 				return ip.String()
 			}
 		}

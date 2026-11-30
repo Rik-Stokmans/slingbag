@@ -35,6 +35,12 @@
 //   - Streng gelezen (onbekende velden, ook in summary, worden geweigerd), hooguit 500 per batch
 //     en 256 KiB. INSERT … ON CONFLICT (device_id, seq) DO NOTHING; ack_seq is de hoogste seq
 //     zonder gat. gesprek_samenvatting gaat ook naar conversation_summaries.
+//   - Bevestigingen van pakketten zijn ondertekende apparaatrapporten (settings_result), ook
+//     rechtstreeks. Relay-routes en het relaytoken zijn alleen voor admin en begeleider.
+//   - Een batch met een dubbele seq wordt helemaal geweigerd (422).
+//   - Opt-in transcripties (transcripts.go): alleen als transcripten_delen bij de cliënt aan
+//     staat bij ontvangst; lezen alleen door admin en begeleider, met een auditregel bij elk
+//     lezen; verwijderd na de bewaartermijn van de organisatie (planner, niet in API_ENV=test).
 //   - Relay vereist de handtekening van het apparaat; rechtstreeks wordt een meegestuurde
 //     handtekening ook gecontroleerd.
 package sync

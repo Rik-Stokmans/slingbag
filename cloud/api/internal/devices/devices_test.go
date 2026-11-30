@@ -5,7 +5,9 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"regexp"
 	"strings"
@@ -103,8 +105,18 @@ func TestPairingFlow(t *testing.T) {
 		t.Fatalf("onverwacht apparaat %+v", dev)
 	}
 
-	// Eenmalig: dezelfde code nog eens werkt niet.
-	env.Do(t, "POST", "/v1/pairing/claim", "", claimBody(t, code.Code, devicestest.NewDeviceKey(t))).Expect(t, http.StatusNotFound)
+	// Hetzelfde verzoek nog eens (zelfde code en sleutel, code nog geldig): hetzelfde antwoord.
+	var again devices.ClaimResult
+	env.Do(t, "POST", "/v1/pairing/claim", "", claimBody(t, code.Code, key)).Expect(t, http.StatusCreated).JSON(t, &again)
+	if again.DeviceID != res.DeviceID || again.OrgID != res.OrgID || again.ClientID != res.ClientID || again.APIBase != res.APIBase {
+		t.Fatalf("herhaald koppelverzoek gaf een ander antwoord: %+v, eerst %+v", again, res)
+	}
+	var devCount int
+	if err := env.DB.Admin.QueryRow(ctx, `SELECT count(*) FROM devices WHERE org_id = $1`, org.ID).Scan(&devCount); err != nil || devCount != 1 {
+		t.Fatalf("herhaald verzoek maakte een tweede apparaat: %d %v", devCount, err)
+	}
+	// Eenmalig: dezelfde code met een andere sleutel is een conflict.
+	env.Do(t, "POST", "/v1/pairing/claim", "", claimBody(t, code.Code, devicestest.NewDeviceKey(t))).Expect(t, http.StatusConflict)
 	// Dezelfde sleutel met een nieuwe code terwijl het apparaat actief is: conflict.
 	var code2 devices.PairingCode
 	env.Do(t, "POST", "/v1/clients/"+org.Client+"/pairing-codes", env.Token(t, org, "admin"), nil).Expect(t, http.StatusCreated).JSON(t, &code2)
@@ -284,12 +296,62 @@ func TestClientIPAndLimiter(t *testing.T) {
 
 	r, _ := http.NewRequest("GET", "/", nil)
 	r.RemoteAddr = "10.0.0.1:1234"
-	r.Header.Set("X-Forwarded-For", "203.0.113.7, 10.0.0.1")
-	if got := devices.ClientIPForTest(r, false); got != "10.0.0.1" {
+	// De aanvrager stuurt zelf "1.2.3.4" mee; de proxy voegt het echte adres achteraan toe.
+	r.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.7")
+	if got := devices.ClientIPForTest(r, false, 1); got != "10.0.0.1" {
 		t.Fatalf("zonder proxyvertrouwen: %s", got)
 	}
-	if got := devices.ClientIPForTest(r, true); got != "203.0.113.7" {
-		t.Fatalf("met proxyvertrouwen: %s", got)
+	if got := devices.ClientIPForTest(r, true, 1); got != "203.0.113.7" {
+		t.Fatalf("met proxyvertrouwen (1 proxy): %s, verwacht de meest rechtse waarde", got)
+	}
+	// Twee vertrouwde proxy's: de tweede van rechts.
+	r.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.7, 10.1.1.1")
+	if got := devices.ClientIPForTest(r, true, 2); got != "203.0.113.7" {
+		t.Fatalf("met 2 proxy's: %s", got)
+	}
+	// Meer headers tellen samen; minder waarden dan proxy's: de meest linkse.
+	r.Header.Del("X-Forwarded-For")
+	r.Header.Add("X-Forwarded-For", "1.2.3.4")
+	r.Header.Add("X-Forwarded-For", "198.51.100.9")
+	if got := devices.ClientIPForTest(r, true, 1); got != "198.51.100.9" {
+		t.Fatalf("meer headers: %s", got)
+	}
+	if got := devices.ClientIPForTest(r, true, 5); got != "1.2.3.4" {
+		t.Fatalf("minder waarden dan proxy's: %s", got)
+	}
+	// Geen geldig adres: terug naar RemoteAddr.
+	r.Header.Set("X-Forwarded-For", "onzin")
+	if got := devices.ClientIPForTest(r, true, 1); got != "10.0.0.1" {
+		t.Fatalf("ongeldige header: %s", got)
+	}
+}
+
+// Een aanvrager die zelf X-Forwarded-For vult, kan de pogingenlimiet niet omzeilen.
+func TestClaimLimitIgnoresSpoofedForwardedFor(t *testing.T) {
+	env := devicestest.New(t)
+	mux := http.NewServeMux()
+	devices.RegisterWith(mux, env.Deps, devices.Options{TrustProxy: true, ProxyHops: 1, ClaimsPerMinute: 2, AuthPerMinute: 1000})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	key := devicestest.NewDeviceKey(t)
+	codes := 0
+	for i := 0; i < 4; i++ {
+		raw, _ := json.Marshal(claimBody(t, "ZZZZ-ZZZZ", key))
+		req, _ := http.NewRequest("POST", srv.URL+"/v1/pairing/claim", strings.NewReader(string(raw)))
+		req.Header.Set("Content-Type", "application/json")
+		// Elke poging een ander verzonnen adres links, en dezelfde proxy-waarde rechts.
+		req.Header.Set("X-Forwarded-For", fmt.Sprintf("10.9.9.%d, 203.0.113.50", i))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusTooManyRequests {
+			codes++
+		}
+	}
+	if codes != 2 {
+		t.Fatalf("%d van de 4 pogingen geweigerd, verwacht 2", codes)
 	}
 }
 

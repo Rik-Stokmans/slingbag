@@ -33,6 +33,7 @@ type Service struct {
 	Limiter       *Limiter // per apparaat, voor alle /v1/device/ai/*-routes
 	TimeZone      string
 	FillerDelayMS int
+	USDEURRate    float64 // omrekenkoers voor het maandbudget (USD_EUR_RATE)
 	Now           func() time.Time
 	Log           *slog.Logger
 }
@@ -58,6 +59,7 @@ func NewService(d *app.Deps, getenv func(string) string) *Service {
 		Limiter:       NewLimiter(config.Int(getenv, "AI_DEVICE_RATE_PER_MIN", 60), config.Int(getenv, "AI_DEVICE_BURST", 20), now),
 		TimeZone:      TimeZoneFromEnv(getenv),
 		FillerDelayMS: config.Int(getenv, "AI_FILLER_DELAY_MS", 1200),
+		USDEURRate:    d.Config.USDEURRate,
 		Now:           now,
 		Log:           d.Log,
 	}
@@ -96,6 +98,7 @@ func (s *Service) Routes(mux *http.ServeMux, d *app.Deps) {
 	mux.Handle("PUT /v1/ai/settings", d.Admin(s.putSettings))
 	mux.Handle("GET /v1/ai/models", d.Staff(s.listModels))
 	mux.Handle("GET /v1/ai/usage", d.Admin(s.usage))
+	mux.Handle("GET /v1/ai/budget", d.Staff(s.budget))
 }
 
 func errNoDB() *httpx.Error {

@@ -903,9 +903,17 @@ paths:
       description: |
         Rechtstreeks door de Pi of doorgegeven door de telefoon (bluetooth of hotspot); het bericht
         is hetzelfde. `proof` bewijst dat het apparaat de privésleutel heeft (docs/protocol.md).
-        Een code die al gebruikt is, is voor de cloud niet meer op te zoeken en geeft dus `404`;
-        `409` komt bij een gelijktijdige claim van dezelfde code of als de sleutel bij een actief
-        apparaat hoort.
+
+        Een herhaald verzoek met dezelfde code én dezelfde publieke sleutel, zolang de code nog
+        geldig is, geeft hetzelfde antwoord (`201`, zelfde `device_id`), bijvoorbeeld als het eerste
+        antwoord onderweg verloren ging. Elk ander hergebruik van een gebruikte code geeft `409`,
+        net als een sleutel die bij een actief apparaat hoort. Onbekende, verlopen of verbrande codes
+        geven `404`.
+
+        Mislukte pogingen per code (fout bewijs, hergebruik door een ander apparaat) worden in de
+        database geteld; na 5 is de code verbrand, voor alle API-instanties samen. Daarnaast is er
+        een limiet per IP-adres (achter een proxy: de meest rechtse waarde van X-Forwarded-For min
+        `TRUSTED_PROXY_HOPS`).
       security: []
       requestBody:
         required: true
@@ -1031,6 +1039,21 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Device" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /v1/device/unpair:
+    post:
+      tags: [devices]
+      operationId: unpairDevice
+      summary: Apparaat ontkoppelt zichzelf
+      description: |
+        De slingbag ontkoppelt zichzelf, bijvoorbeeld na het wissen van de koppeling op het apparaat.
+        Daarna werkt het apparaattoken meteen niet meer (`403`) en wordt de publieke sleutel in de cloud
+        onbruikbaar gemaakt; opnieuw koppelen kan met een nieuwe koppelcode (nieuw `device_id`).
+        In het auditlog staat het apparaat zelf als actor (`device.unpaired`).
+      security: [{ deviceBearer: [] }]
+      responses:
+        "204": { description: Ontkoppeld. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
 
   # ---------------------------------------------------------------- sync
   /v1/device/settings:
@@ -1064,16 +1087,22 @@ paths:
       tags: [sync]
       operationId: ackDeviceSettings
       summary: Apparaat meldt dat een pakket is toegepast of geweigerd
+      description: |
+        De body is een door het apparaat ondertekend rapport (`DeviceReport`, domein
+        `slingbag/device-report/v1`) met `kind: settings_result` en als `body` een `SettingsAck`.
+        Zonder geldige handtekening: `400`. Een envelop `{"report": {…}}` mag ook.
       security: [{ deviceBearer: [] }]
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/SettingsAck" }
+            schema: { $ref: "#/components/schemas/DeviceReport" }
       responses:
         "204": { description: Verwerkt. }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
   /v1/device/events:
     post:
       tags: [sync]
@@ -1085,9 +1114,12 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/EventBatch" }
+      description: |
+        Een seq die al eerder binnenkwam, wordt overgeslagen (idempotent). Dezelfde seq twee keer in
+        één batch is een fout: dan wordt de hele batch geweigerd (`422`).
       responses:
         "200":
-          description: Verwerkt; dubbele seq's worden genegeerd.
+          description: Verwerkt; seq's die al eerder binnenkwamen worden genegeerd.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/EventBatchResult" }
@@ -1225,7 +1257,9 @@ paths:
       tags: [sync]
       operationId: relayDeviceEvents
       summary: Door de telefoon doorgegeven gebeurtenissen (via bluetooth gelezen)
-      description: De batch moet door het apparaat ondertekend zijn; de telefoon kan niets wijzigen.
+      description: |
+        Alleen admin en begeleider. De batch moet door het apparaat ondertekend zijn; de telefoon kan
+        niets wijzigen. Een ontkoppeld apparaat geeft `409`.
       parameters:
         - $ref: "#/components/parameters/OrgHeader"
         - $ref: "#/components/parameters/DeviceId"
@@ -1241,12 +1275,19 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/EventBatchResult" }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
   /v1/relay/devices/{deviceId}/settings-ack:
     post:
       tags: [sync]
       operationId: relaySettingsAck
       summary: Door de telefoon doorgegeven bevestiging van een pakket
+      description: |
+        Alleen admin en begeleider. De body is het ondertekende rapport van het apparaat
+        (`DeviceReport` met `kind: settings_result`), ongewijzigd doorgegeven, los of in een envelop
+        `{"t":"settings_result","report":{…}}`. Zonder geldige handtekening `400`, ontkoppeld apparaat `409`.
       parameters:
         - $ref: "#/components/parameters/OrgHeader"
         - $ref: "#/components/parameters/DeviceId"
@@ -1254,10 +1295,14 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/SettingsAck" }
+            schema: { $ref: "#/components/schemas/DeviceReport" }
       responses:
         "204": { description: Verwerkt. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
 
   /v1/devices/{deviceId}/relay-token:
     post:
@@ -1266,8 +1311,9 @@ paths:
       summary: Kort geldig relaytoken om via bluetooth het logboek te lezen
       description: |
         Het logboek van de Pi is niet door de cloud ondertekend. Daarom vraagt de Pi bij het lezen via
-        bluetooth om dit token (scope `log`, 5 minuten geldig), zodat alleen ingelogde medewerkers van
-        de eigen organisatie gebeurtenissen kunnen ophalen.
+        bluetooth (logboek en samenvattingen) om dit token (scope `log`, 5 minuten geldig), zodat alleen
+        ingelogde medewerkers van de eigen organisatie gebeurtenissen kunnen ophalen. Alleen admin en
+        begeleider krijgen een token; alleen-lezen krijgt `403`.
       parameters:
         - $ref: "#/components/parameters/OrgHeader"
         - $ref: "#/components/parameters/DeviceId"
@@ -1277,6 +1323,87 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/RelayToken" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/device/conversations/{conversationId}/transcript:
+    put:
+      tags: [sync]
+      operationId: uploadConversationTranscript
+      summary: Transcriptie van een hulpknopgesprek (alleen als de cliënt dat heeft aangezet)
+      description: |
+        Opt-in: alleen als `transcripten_delen` bij de cliënt aan staat op het moment van ontvangen,
+        anders `403`. Idempotent per apparaat en `conversationId`: nog eens sturen geeft `200` met het
+        bestaande id. De inhoud wordt niet gelogd, alleen admin en begeleider kunnen hem lezen (met
+        een auditregel), en hij wordt verwijderd na de bewaartermijn van de organisatie. De
+        trendomgeving en AI-prompts gebruiken transcripties nooit.
+      security: [{ deviceBearer: [] }]
+      parameters:
+        - name: conversationId
+          in: path
+          required: true
+          description: Id van het gesprek, door de slingbag gekozen.
+          schema: { type: string, pattern: "^[A-Za-z0-9_-]{1,64}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TranscriptUpload" }
+      responses:
+        "200":
+          description: Bestond al; het bestaande id.
+          content:
+            application/json:
+              schema: { type: object, required: [id], properties: { id: { type: string, format: uuid } } }
+        "201":
+          description: Bewaard.
+          content:
+            application/json:
+              schema: { type: object, required: [id], properties: { id: { type: string, format: uuid } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /v1/clients/{clientId}/transcripts:
+    get:
+      tags: [sync]
+      operationId: listClientTranscripts
+      summary: Transcripties van een cliënt (admin en begeleider)
+      description: Zonder inhoud; alleen binnen de bewaartermijn. Elke keer opvragen komt in het auditlog.
+      parameters:
+        - $ref: "#/components/parameters/OrgHeader"
+        - $ref: "#/components/parameters/ClientId"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Nieuwste gesprek eerst.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, transcripten_delen]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/TranscriptSummary" } }
+                  transcripten_delen: { type: boolean, description: "Staat delen nu aan voor deze cliënt?" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/transcripts/{transcriptId}:
+    get:
+      tags: [sync]
+      operationId: getTranscript
+      summary: Eén transcriptie met inhoud (admin en begeleider)
+      description: Alleen binnen de bewaartermijn. Elke keer lezen komt in het auditlog (`transcript.viewed`).
+      parameters:
+        - $ref: "#/components/parameters/OrgHeader"
+        - { name: transcriptId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: De transcriptie.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Transcript" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
@@ -1369,6 +1496,11 @@ paths:
       tags: [live]
       operationId: relayDeviceStatus
       summary: Door de telefoon doorgegeven status (via bluetooth gelezen)
+      description: |
+        Alleen admin en begeleider. De body is het ondertekende rapport van het apparaat
+        (`DeviceReport` met `kind: status` en als `body` een `DeviceStatus`), los of in een envelop.
+        Zonder geldige handtekening `400`; ontkoppeld apparaat of een status die ouder is dan de
+        laatst bewaarde `409`.
       parameters:
         - $ref: "#/components/parameters/OrgHeader"
         - $ref: "#/components/parameters/DeviceId"
@@ -1376,15 +1508,23 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/DeviceStatus" }
+            schema: { $ref: "#/components/schemas/DeviceReport" }
       responses:
         "204": { description: Verwerkt. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
   /v1/relay/devices/{deviceId}/command-acks:
     post:
       tags: [live]
       operationId: relayCommandAck
       summary: Door de telefoon doorgegeven bevestiging van een opdracht
+      description: |
+        Alleen admin en begeleider. De body is het ondertekende rapport van het apparaat
+        (`DeviceReport` met `kind: command_ack` en als `body` een `CommandAck`), los of in een envelop.
+        Zonder geldige handtekening `400`, ontkoppeld apparaat `409`. Alleen de eerste bevestiging telt.
       parameters:
         - $ref: "#/components/parameters/OrgHeader"
         - $ref: "#/components/parameters/DeviceId"
@@ -1392,10 +1532,14 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/CommandAck" }
+            schema: { $ref: "#/components/schemas/DeviceReport" }
       responses:
         "204": { description: Verwerkt. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
 
   # ---------------------------------------------------------------- trends
   /v1/trends/overview:
@@ -1459,7 +1603,8 @@ paths:
         `klaar` of `mislukt`). Het model krijgt alleen vaste cijfers en de opgeslagen korte
         samenvattingen; signalen zonder geldige onderbouwing worden weggegooid. Een week zonder
         gebruik krijgt een overzicht zonder modelaanroep. Daarnaast maakt een planner in de API na
-        afloop van elke week automatisch de ontbrekende overzichten.
+        afloop van elke week automatisch de ontbrekende overzichten. Is het AI-maandbudget van de
+        organisatie bereikt, dan `402` (en slaat de planner de organisatie over).
       requestBody:
         required: true
         content:
@@ -1476,6 +1621,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Digest" }
+        "402": { $ref: "#/components/responses/BudgetExceeded" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/Validation" }
@@ -1519,6 +1665,8 @@ paths:
       description: |
         Het model mag alleen vaste, org-gebonden aggregaatfuncties als tools aanroepen (nooit vrije
         SQL). Het antwoord noemt signalen, geen diagnoses, en laat zien welke cijfers zijn gebruikt.
+        Teksten van het apparaat (herhaalde vragen) gaan alleen afgebakend als citaat naar het model.
+        Vóór elke modelaanroep wordt het AI-maandbudget gecontroleerd; is het bereikt, dan `402`.
       parameters: [{ $ref: "#/components/parameters/OrgHeader" }]
       requestBody:
         required: true
@@ -1537,6 +1685,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/TrendQuestion" }
+        "402": { $ref: "#/components/responses/BudgetExceeded" }
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/Validation" }
         "429": { $ref: "#/components/responses/RateLimited" }
@@ -1550,7 +1699,9 @@ paths:
       summary: Gesprek voor de hulpknop (stream)
       description: |
         Zelfde body als OpenRouter `/chat/completions` maar zonder `model` en `provider`: die zet de
-        gateway uit org_ai_settings, met provider `{zdr: true, data_collection: "deny"}`. Met
+        gateway uit org_ai_settings, met provider `{zdr: true, data_collection: "deny"}` (zonder `zdr`
+        als een admin `zdr_only` heeft uitgezet). Het AI-maandbudget houdt de hulpknop nooit tegen;
+        is het bereikt, dan krijgt het antwoord de header `X-Slingbag-Budget: overschreden`. Met
         `stream: true` komt het antwoord als Server-Sent Events, ongewijzigd doorgegeven
         (`data: {…}` regels, afgesloten met `data: [DONE]`). De inhoud wordt niet gelogd of bewaard.
       security: [{ deviceBearer: [] }]
@@ -1562,6 +1713,8 @@ paths:
       responses:
         "200":
           description: Antwoord (stream of één JSON-object).
+          headers:
+            X-Slingbag-Budget: { $ref: "#/components/headers/BudgetWarning" }
           content:
             text/event-stream:
               schema: { type: string }
@@ -1595,6 +1748,8 @@ paths:
       responses:
         "200":
           description: Herkende tekst.
+          headers:
+            X-Slingbag-Budget: { $ref: "#/components/headers/BudgetWarning" }
           content:
             application/json:
               schema:
@@ -1627,6 +1782,8 @@ paths:
       responses:
         "200":
           description: 16-bit mono PCM op 24 kHz.
+          headers:
+            X-Slingbag-Budget: { $ref: "#/components/headers/BudgetWarning" }
           content:
             audio/pcm:
               schema: { type: string, contentMediaType: audio/pcm }
@@ -1654,6 +1811,8 @@ paths:
       responses:
         "200":
           description: JSON-antwoord van het model (inhoud zoals prompts.parse_json verwacht).
+          headers:
+            X-Slingbag-Budget: { $ref: "#/components/headers/BudgetWarning" }
           content:
             application/json:
               schema:
@@ -1741,6 +1900,24 @@ paths:
               schema: { $ref: "#/components/schemas/AiUsageReport" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "422": { $ref: "#/components/responses/Validation" }
+  /v1/ai/budget:
+    get:
+      tags: [ai]
+      operationId: getAiBudget
+      summary: Stand van het AI-maandbudget (voor de waarschuwing in de web-app)
+      description: |
+        De kosten van deze maand (in de tijdzone van REPORT_TIMEZONE) uit ai_usage, omgerekend van dollar
+        naar euro met `USD_EUR_RATE` (standaard 0,92). Is het budget bereikt, dan staan de vraagbox en
+        de automatische weekoverzichten stil (`paused_features`); de hulpknop werkt altijd door.
+        Alleen beheerders zien de bedragen; andere medewerkers zien alleen of het budget bereikt is.
+      parameters: [{ $ref: "#/components/parameters/OrgHeader" }]
+      responses:
+        "200":
+          description: Stand van het budget.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiBudgetStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
 
 components:
   securitySchemes:
@@ -1775,7 +1952,19 @@ components:
     From: { name: from, in: query, description: "Begin (inclusief).", schema: { type: string, format: date-time } }
     To: { name: to, in: query, description: "Einde (exclusief).", schema: { type: string, format: date-time } }
 
+  headers:
+    BudgetWarning:
+      description: |
+        `overschreden` als het AI-maandbudget van de organisatie bereikt is. Alleen een waarschuwing:
+        het verzoek is gewoon uitgevoerd.
+      schema: { type: string, enum: [overschreden] }
+
   responses:
+    BudgetExceeded:
+      description: |
+        Het AI-maandbudget van de organisatie is bereikt (code `budget_bereikt`). Geldt alleen voor
+        de vraagbox en de weekoverzichten, nooit voor de hulpknop.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     BadRequest:
       description: Ongeldig verzoek.
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
@@ -1888,17 +2077,23 @@ components:
     # ---------------------------------------------------------- org
     Organisation:
       type: object
-      required: [id, name, slug, created_at]
+      required: [id, name, slug, created_at, transcript_bewaartermijn_dagen]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         slug: { type: string }
         created_at: { type: string, format: date-time }
+        transcript_bewaartermijn_dagen:
+          type: integer
+          minimum: 1
+          maximum: 90
+          description: Zo lang blijven opt-in transcripties bewaard (standaard 30 dagen).
     OrganisationUpdate:
       type: object
       additionalProperties: false
       properties:
         name: { type: string, minLength: 1, maxLength: 120 }
+        transcript_bewaartermijn_dagen: { type: integer, minimum: 1, maximum: 90 }
     Location:
       type: object
       required: [id, name, created_at]
@@ -2133,6 +2328,9 @@ components:
         help_profile: { $ref: "#/components/schemas/HelpProfile" }
         caretaker: { $ref: "#/components/schemas/Caretaker" }
         help_settings: { $ref: "#/components/schemas/HelpSettings" }
+        transcripten_delen:
+          type: boolean
+          description: Mag de slingbag transcripties van hulpknopgesprekken sturen? Standaard uit.
         devices: { type: array, items: { type: string, format: uuid } }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
@@ -2161,6 +2359,9 @@ components:
         help_profile: { $ref: "#/components/schemas/HelpProfile" }
         caretaker: { $ref: "#/components/schemas/Caretaker" }
         help_settings: { $ref: "#/components/schemas/HelpSettings" }
+        transcripten_delen:
+          type: boolean
+          description: Alleen een admin mag dit wijzigen (anders `403`); elke wijziging komt in het auditlog.
     ClientActivity:
       type: object
       required: [id, client_id, key, template_id, template_version, latest_version, update_available, enabled, overrides, content]
@@ -2424,6 +2625,9 @@ components:
                       properties:
                         naam: { type: string, maxLength: 60 }
                 begeleider: { $ref: "#/components/schemas/Caretaker" }
+                transcripten_delen:
+                  type: boolean
+                  description: Gaat altijd mee; staat het uit, dan stuurt de slingbag geen transcripties.
     SettingsPackage:
       type: object
       description: Ondertekend met de cloudsleutel, domein slingbag/settings/v1 (docs/protocol.md).
@@ -2456,6 +2660,60 @@ components:
         expires_at: { type: string }
         key_id: { type: string }
         signature: { type: string }
+    DeviceReport:
+      type: object
+      description: |
+        Door het apparaat ondertekend rapport, domein `slingbag/device-report/v1`, ondertekend zoals
+        een gebeurtenissenbatch (canonieke JSON zonder `signature`). Zie docs/protocol.md 7.4 en de
+        testvector `device_report`.
+      required: [device_id, kind, body, ts, signature]
+      additionalProperties: false
+      properties:
+        device_id: { type: string, format: uuid }
+        kind: { type: string, enum: [settings_result, command_ack, status] }
+        body:
+          description: "`SettingsAck`, `CommandAck` of `DeviceStatus`, passend bij `kind`."
+          oneOf:
+            - $ref: "#/components/schemas/SettingsAck"
+            - $ref: "#/components/schemas/CommandAck"
+            - $ref: "#/components/schemas/DeviceStatus"
+        ts: { type: string, description: "Tijdstip van het rapport, UTC, formaat 2026-11-30T09:16:05Z." }
+        signature: { type: string, description: "Ed25519 met de apparaatsleutel, base64url" }
+    TranscriptTurn:
+      type: object
+      required: [role, text]
+      additionalProperties: false
+      properties:
+        role: { type: string, enum: [gebruiker, assistent] }
+        text: { type: string, minLength: 1, maxLength: 2000 }
+    TranscriptUpload:
+      type: object
+      required: [started_at, turns]
+      additionalProperties: false
+      properties:
+        started_at: { type: string, format: date-time }
+        summary_seq: { type: integer, minimum: 1, description: "seq van de bijbehorende gesprek_samenvatting" }
+        turns: { type: array, minItems: 1, maxItems: 200, items: { $ref: "#/components/schemas/TranscriptTurn" } }
+    TranscriptSummary:
+      type: object
+      required: [id, client_id, device_id, conversation_id, started_at, received_at, expires_at, turns]
+      properties:
+        id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        device_id: { type: string, format: uuid }
+        conversation_id: { type: string }
+        summary_seq: { type: [integer, "null"] }
+        started_at: { type: string, format: date-time }
+        received_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time, description: "Wordt daarna verwijderd" }
+        turns: { type: integer, description: "Aantal beurten" }
+    Transcript:
+      allOf:
+        - $ref: "#/components/schemas/TranscriptSummary"
+        - type: object
+          required: [content]
+          properties:
+            content: { type: array, items: { $ref: "#/components/schemas/TranscriptTurn" } }
     SettingsAck:
       type: object
       required: [version, result]
@@ -2899,7 +3157,9 @@ components:
         speech_voice: { type: string }
         trends_model: { $ref: "#/components/schemas/AiModelChoice" }
         reasoning_effort: { type: string, enum: [minimal, low, medium, high] }
-        zdr_only: { type: boolean, const: true, description: Staat altijd aan. }
+        zdr_only:
+          type: boolean
+          description: Alleen aanbieders zonder opslag (zero data retention). Standaard aan.
         monthly_budget_eur: { type: [number, "null"], minimum: 0 }
         updated_at: { type: string, format: date-time }
     AiSettingsInput:
@@ -2914,6 +3174,22 @@ components:
         trends_model: { $ref: "#/components/schemas/AiModelChoice" }
         reasoning_effort: { type: string, enum: [minimal, low, medium, high] }
         monthly_budget_eur: { type: [number, "null"], minimum: 0 }
+        zdr_only:
+          type: boolean
+          description: Uitzetten betekent dat aanbieders gesprekken tijdelijk mogen bewaren; elke wijziging krijgt een eigen auditregel.
+    AiBudgetStatus:
+      type: object
+      required: [month, limit_eur, exceeded, usd_eur_rate, paused_features]
+      properties:
+        month: { type: string, examples: ["2026-11"] }
+        spent_eur: { type: [number, "null"], description: "Alleen voor beheerders" }
+        spent_usd: { type: [number, "null"], description: "Alleen voor beheerders" }
+        limit_eur: { type: [number, "null"], description: "null = geen budget ingesteld." }
+        exceeded: { type: boolean }
+        usd_eur_rate: { type: number }
+        message: { type: string, description: "Waarschuwing voor de web-app als het budget bereikt is" }
+        paused_features: { type: array, items: { type: string, enum: [trends_vraag, trends_overzicht] } }
+        help_button: { type: string }
     AiModel:
       type: object
       required: [id, tasks]

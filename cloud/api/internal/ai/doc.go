@@ -12,6 +12,7 @@
 //	PUT   /v1/ai/settings              wijzigen (admin), met auditregel
 //	GET   /v1/ai/models                toegestane modellen per taak
 //	GET   /v1/ai/usage                 kosten per dag, doel, model of apparaat (admin)
+//	GET   /v1/ai/budget                stand van het maandbudget (bedragen alleen voor admins)
 //
 // Opbouw:
 //   - LLM (llm.go) is de interface voor een taalmodel; OpenRouter (openrouter.go) is de echte
@@ -19,7 +20,11 @@
 //     interface. Tests roepen OpenRouter nooit aan: de gateway wordt getest tegen een
 //     httptest-server met handgemaakte fixtures (testdata/).
 //   - Elk verzoek naar OpenRouter krijgt provider {"zdr": true, "data_collection": "deny"}
-//     (ProviderPolicy); een apparaat kan model en provider niet zelf kiezen.
+//     (ProviderPolicy) zolang zdr_only van de organisatie aan staat (standaard). Alleen een admin
+//     kan zdr_only uitzetten (met een eigen auditregel); dan blijft "data_collection": "deny".
+//     Een apparaat kan model en provider niet zelf kiezen.
+//   - Maandbudget (budget.go): is het op, dan krijgen de vraagbox en de weekoverzichten 402; de
+//     hulpknop gaat altijd door en krijgt alleen de header X-Slingbag-Budget: overschreden.
 //   - Modellen komen uit org_ai_settings: standaard anthropic/claude-sonnet-5.5 voor gesprek,
 //     geheugen en trends; anthropic/claude-haiku-5.5 is kiesbaar. Alleen modellen uit Catalog.
 //   - Per aanroep een rij in ai_usage (model, tokens, audio-ms, tekens, kosten uit usage.cost,

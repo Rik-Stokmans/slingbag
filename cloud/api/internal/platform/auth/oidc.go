@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,8 +24,9 @@ type OIDCClaims struct {
 	Subject string
 	Email   string
 	Name    string
-	// EmailVerified is false als de aanbieder email_verified=false meldt; ontbreekt de claim,
-	// dan geldt het e-mailadres als geverifieerd (Entra External ID verifieert e-mail bij aanmelden).
+	// EmailVerified is alleen waar als het token email_verified uitdrukkelijk op true heeft, of
+	// als de issuer in TrustEmailIssuers staat (OIDC_TRUST_EMAIL_ISSUERS). Alleen dan koppelt de
+	// API een uitnodiging aan deze identiteit.
 	EmailVerified bool
 }
 
@@ -33,9 +35,12 @@ type OIDCVerifier struct {
 	Issuer   string
 	Audience string
 	JWKSURL  string
-	Client   *http.Client
-	Leeway   time.Duration
-	CacheTTL time.Duration
+	// TrustEmailIssuers: issuers waarvan het e-mailadres ook zonder email_verified=true als
+	// geverifieerd geldt (de aanbieder controleert het adres zelf bij het aanmelden).
+	TrustEmailIssuers []string
+	Client            *http.Client
+	Leeway            time.Duration
+	CacheTTL          time.Duration
 
 	mu        sync.Mutex
 	keys      map[string]any
@@ -73,18 +78,24 @@ func (v *OIDCVerifier) Verify(ctx context.Context, token string) (OIDCClaims, er
 		return OIDCClaims{}, fmt.Errorf("%w: sub ontbreekt", ErrInvalidToken)
 	}
 	out := OIDCClaims{Issuer: v.Issuer, Subject: sub}
+	// Alleen de claim "email". De lijst "emails" (B2C) wordt niet gebruikt: daarvan is niet
+	// bekend of de aanbieder het adres gecontroleerd heeft.
 	out.Email, _ = claims["email"].(string)
-	if out.Email == "" {
-		if emails, ok := claims["emails"].([]any); ok && len(emails) > 0 {
-			out.Email, _ = emails[0].(string)
-		}
-	}
 	out.Name, _ = claims["name"].(string)
-	out.EmailVerified = true
-	if v, ok := claims["email_verified"].(bool); ok && !v {
-		out.EmailVerified = false
-	}
+	out.EmailVerified = emailVerifiedClaim(claims["email_verified"]) || slices.Contains(v.TrustEmailIssuers, v.Issuer)
 	return out, nil
+}
+
+// emailVerifiedClaim meldt of email_verified uitdrukkelijk waar is (true, of "true" bij
+// aanbieders die de claim als tekst sturen). Ontbreekt de claim, dan is het antwoord nee.
+func emailVerifiedClaim(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		return x == "true"
+	}
+	return false
 }
 
 func (v *OIDCVerifier) key(ctx context.Context, kid string) (any, error) {

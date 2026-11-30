@@ -261,6 +261,10 @@ func (s *Service) createDigest(w http.ResponseWriter, r *http.Request) error {
 		return httpx.Validation(map[string]string{"period_start": "Deze week is nog niet begonnen."})
 	}
 	id := auth.MustFromContext(ctx)
+	// Is het maandbudget op, dan meteen 402 (in plaats van een mislukt overzicht).
+	if err := s.requireBudget(ctx, id.Scope()); err != nil {
+		return err
+	}
 	var digestID string
 	var claimed bool
 	var d Digest
@@ -338,6 +342,9 @@ func (s *Service) ask(w http.ResponseWriter, r *http.Request) error {
 	}
 	ans, err := s.Ask(ctx, id.Scope(), in.Question, in.ClientID)
 	if err != nil {
+		if errors.Is(err, ai.ErrBudgetExceeded) {
+			return err // 402 met uitleg (ai.BudgetError)
+		}
 		if errors.Is(err, ai.ErrUnavailable) {
 			e := httpx.NewError(http.StatusServiceUnavailable, httpx.CodeUnavailable, "De AI-dienst is nu niet beschikbaar.")
 			e.Err = err

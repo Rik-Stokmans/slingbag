@@ -117,6 +117,93 @@ func TestOIDCVerify(t *testing.T) {
 	}
 }
 
+// TestOIDCEmailVerified: een e-mailadres geldt alleen als geverifieerd bij email_verified=true
+// of een vertrouwde issuer; de lijst "emails" telt nooit mee.
+func TestOIDCEmailVerified(t *testing.T) {
+	f := newOIDC(t)
+	ctx := context.Background()
+	v := NewOIDCVerifier(testIssuer, testAudience, f.server.URL)
+	tok := func(mutate func(jwt.MapClaims)) string {
+		return f.token(t, jwt.SigningMethodRS256, "rsa1", f.rsaKey, mutate)
+	}
+	cases := []struct {
+		name     string
+		mutate   func(jwt.MapClaims)
+		email    string
+		verified bool
+	}{
+		{"claim ontbreekt", nil, "a@example.org", false},
+		{"expliciet true", func(c jwt.MapClaims) { c["email_verified"] = true }, "a@example.org", true},
+		{"als tekst true", func(c jwt.MapClaims) { c["email_verified"] = "true" }, "a@example.org", true},
+		{"false", func(c jwt.MapClaims) { c["email_verified"] = false }, "a@example.org", false},
+		{"onzin", func(c jwt.MapClaims) { c["email_verified"] = 1 }, "a@example.org", false},
+		{"alleen emails-lijst", func(c jwt.MapClaims) {
+			delete(c, "email")
+			c["emails"] = []string{"b@example.org"}
+			c["email_verified"] = true
+		}, "", true},
+	}
+	for _, c := range cases {
+		got, err := v.Verify(ctx, tok(c.mutate))
+		if err != nil || got.Email != c.email || got.EmailVerified != c.verified {
+			t.Errorf("%s: %+v %v", c.name, got, err)
+		}
+	}
+	// Een vertrouwde issuer: ook zonder claim geverifieerd.
+	v.TrustEmailIssuers = []string{testIssuer}
+	if got, err := v.Verify(ctx, tok(nil)); err != nil || !got.EmailVerified {
+		t.Fatalf("vertrouwde issuer: %+v %v", got, err)
+	}
+	if got, _ := v.Verify(ctx, tok(func(c jwt.MapClaims) { c["email_verified"] = false })); !got.EmailVerified {
+		t.Fatalf("vertrouwde issuer met false: %+v", got)
+	}
+}
+
+// claimRecorder onthoudt of ClaimInvitations werd aangeroepen.
+type claimRecorder struct {
+	fakeMemberships
+	claimed []string
+}
+
+func (c *claimRecorder) ClaimInvitations(_ context.Context, _, _, email string) (int, error) {
+	c.claimed = append(c.claimed, email)
+	return 0, nil
+}
+
+func TestStaffAuthenticatorClaimsOnlyVerifiedEmail(t *testing.T) {
+	f := newOIDC(t)
+	ctx := context.Background()
+	rec := &claimRecorder{fakeMemberships: fakeMemberships{{UserID: "u1", OrgID: "o1", Role: RoleBegeleider}}}
+	a := &StaffAuthenticator{OIDC: NewOIDCVerifier(testIssuer, testAudience, f.server.URL), Memberships: rec}
+	for _, mutate := range []func(jwt.MapClaims){
+		nil,
+		func(c jwt.MapClaims) { c["email_verified"] = false },
+		func(c jwt.MapClaims) {
+			delete(c, "email")
+			c["emails"] = []string{"a@example.org"}
+			c["email_verified"] = true
+		},
+	} {
+		if _, err := a.Authenticate(ctx, f.token(t, jwt.SigningMethodRS256, "rsa1", f.rsaKey, mutate), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(rec.claimed) != 0 {
+		t.Fatalf("uitnodiging gekoppeld zonder geverifieerd e-mailadres: %v", rec.claimed)
+	}
+	if _, err := a.Authenticate(ctx, f.token(t, jwt.SigningMethodRS256, "rsa1", f.rsaKey,
+		func(c jwt.MapClaims) { c["email_verified"] = true }), ""); err != nil {
+		t.Fatal(err)
+	}
+	a.OIDC.TrustEmailIssuers = []string{testIssuer}
+	if _, err := a.Authenticate(ctx, f.token(t, jwt.SigningMethodRS256, "rsa1", f.rsaKey, nil), ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.claimed) != 2 || rec.claimed[0] != "a@example.org" {
+		t.Fatalf("gekoppeld: %v", rec.claimed)
+	}
+}
+
 type fakeMemberships []Membership
 
 func (f fakeMemberships) Memberships(context.Context, string, string) ([]Membership, error) {

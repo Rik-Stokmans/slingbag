@@ -146,6 +146,7 @@ func setup(ctx context.Context, cfg config.Config, log *slog.Logger) (*app.Deps,
 	}
 	if cfg.OIDCIssuer != "" {
 		staff.OIDC = auth.NewOIDCVerifier(cfg.OIDCIssuer, cfg.OIDCAudience, cfg.OIDCJWKSURL)
+		staff.OIDC.TrustEmailIssuers = cfg.OIDCTrustEmailIssuers
 	}
 	if cfg.IsDev() {
 		d.Dev = auth.NewDevIssuer(cfg.DevTokenSecret)

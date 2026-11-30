@@ -105,6 +105,12 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+// sendReport stuurt een door het apparaat ondertekend rapport over de WebSocket.
+func sendReport(t *testing.T, c *websocket.Conn, dev devicestest.Device, kind string, body any) {
+	t.Helper()
+	send(t, c, map[string]any{"t": "report", "report": json.RawMessage(dev.Report(t, kind, body))})
+}
+
 func status(toestand string) map[string]any {
 	return map[string]any{"t": "status", "ts": "2026-11-30T10:31:02+01:00", "toestand": toestand, "activiteit": "koffie",
 		"stap": 2, "stappen": 4, "sessie": "s-8f2a", "profiel": "standaard", "volume": 60, "lamp": "aan", "fout": nil,
@@ -119,7 +125,7 @@ func TestCommandRoundTrip(t *testing.T) {
 	begeleider := env.Token(t, org, "begeleider")
 
 	pi := dialDevice(t, env, dev.Token)
-	send(t, pi, status("rust"))
+	sendReport(t, pi, dev, signing.ReportStatus, status("rust"))
 	waitFor(t, "apparaat online", func() bool { return env.Hub().Online(dev.ID) })
 	send(t, pi, map[string]any{"t": "ping", "ts": "2026-11-30T10:31:00+01:00"})
 	read(t, pi, "pong")
@@ -130,8 +136,14 @@ func TestCommandRoundTrip(t *testing.T) {
 		t.Fatalf("beginstatus: %v", first)
 	}
 
+	// Een status zonder handtekening wordt geweigerd (en niet bewaard).
+	send(t, pi, status("afronden"))
+	if m := read(t, pi, "fout"); !strings.Contains(m.str("message"), "ondertekend") {
+		t.Fatalf("melding bij onondertekende status: %v", m)
+	}
+
 	// Status van de Pi komt bij de medewerker; onbekende velden worden niet bewaard.
-	send(t, pi, status("begeleiding"))
+	sendReport(t, pi, dev, signing.ReportStatus, status("begeleiding"))
 	for {
 		m := read(t, staff, "device_status")
 		var st live.DeviceStatus
@@ -160,8 +172,18 @@ func TestCommandRoundTrip(t *testing.T) {
 		t.Fatalf("token te lang geldig: %s", tok.ExpiresAt)
 	}
 
+	// Een bevestiging zonder handtekening telt niet.
+	send(t, pi, map[string]any{"t": "ack", "cmd_id": tok.CmdID, "result": "fout"})
+	read(t, pi, "fout")
+	// Ondertekend met een andere sleutel ook niet.
+	other := dev
+	other.Key = devicestest.NewDeviceKey(t)
+	sendReport(t, pi, other, signing.ReportCommandAck, map[string]any{"cmd_id": tok.CmdID, "result": "fout"})
+	if m := read(t, pi, "fout"); !strings.Contains(m.str("message"), "handtekening") {
+		t.Fatalf("melding bij verkeerde sleutel: %v", m)
+	}
 	// De Pi bevestigt; de medewerker krijgt het resultaat.
-	send(t, pi, map[string]any{"t": "ack", "cmd_id": tok.CmdID, "result": "ok", "message": "Volume 50"})
+	sendReport(t, pi, dev, signing.ReportCommandAck, map[string]any{"cmd_id": tok.CmdID, "result": "ok", "message": "Volume 50"})
 	res := read(t, staff, "command_result")
 	if res.str("cmd_id") != tok.CmdID || res.str("result") != "ok" || res.str("message") != "Volume 50" {
 		t.Fatalf("resultaat: %v", res)
@@ -220,12 +242,24 @@ func TestCommandViaRelay(t *testing.T) {
 	}
 
 	ack := map[string]any{"cmd_id": issued.Token.CmdID, "result": "ok"}
-	env.Do(t, "POST", "/v1/relay/devices/"+dev.ID+"/command-acks", begeleider, ack).Expect(t, http.StatusNoContent)
-	env.Do(t, "POST", "/v1/relay/devices/"+dev.ID+"/command-acks", begeleider, map[string]any{"cmd_id": issued.Token.CmdID, "result": "fout"}).
+	acks := "/v1/relay/devices/" + dev.ID + "/command-acks"
+	// Zonder handtekening van het apparaat: geweigerd (de telefoon kan niets verzinnen).
+	env.Do(t, "POST", acks, begeleider, ack).Expect(t, http.StatusBadRequest)
+	// Alleen-lezen mag niets doorgeven.
+	env.Do(t, "POST", acks, env.Token(t, org, "alleen_lezen"), dev.Report(t, signing.ReportCommandAck, ack)).Expect(t, http.StatusForbidden)
+	// Door de telefoon aangepast: handtekening klopt niet.
+	tampered := strings.Replace(string(dev.Report(t, signing.ReportCommandAck, ack)), `"result":"ok"`, `"result":"fout"`, 1)
+	env.Do(t, "POST", acks, begeleider, tampered).Expect(t, http.StatusBadRequest)
+	// Een status-rapport op de route voor bevestigingen telt niet.
+	env.Do(t, "POST", acks, begeleider, dev.Report(t, signing.ReportStatus, ack)).Expect(t, http.StatusBadRequest)
+	env.Do(t, "POST", acks, begeleider, dev.Report(t, signing.ReportCommandAck, ack)).Expect(t, http.StatusNoContent)
+	// Ook in een envelop {"t":"ack","report":{…}} (zoals de bluetooth-notify).
+	env.Do(t, "POST", acks, begeleider, map[string]any{"t": "ack",
+		"report":                       json.RawMessage(dev.Report(t, signing.ReportCommandAck, map[string]any{"cmd_id": issued.Token.CmdID, "result": "fout"}))}).
 		Expect(t, http.StatusNoContent) // tweede bevestiging telt niet
-	env.Do(t, "POST", "/v1/relay/devices/"+dev.ID+"/command-acks", begeleider,
-		map[string]any{"cmd_id": "11111111-2222-4333-8444-555555555555", "result": "ok"}).Expect(t, http.StatusNotFound)
-	env.Do(t, "POST", "/v1/relay/devices/"+dev.ID+"/command-acks", begeleider, map[string]any{"cmd_id": issued.Token.CmdID, "result": "prima"}).
+	env.Do(t, "POST", acks, begeleider,
+		dev.Report(t, signing.ReportCommandAck, map[string]any{"cmd_id": "11111111-2222-4333-8444-555555555555", "result": "ok"})).Expect(t, http.StatusNotFound)
+	env.Do(t, "POST", acks, begeleider, dev.Report(t, signing.ReportCommandAck, map[string]any{"cmd_id": issued.Token.CmdID, "result": "prima"})).
 		Expect(t, http.StatusUnprocessableEntity)
 	var list struct{ Items []live.CommandRecord }
 	env.Do(t, "GET", "/v1/devices/"+dev.ID+"/commands", begeleider, nil).Expect(t, http.StatusOK).JSON(t, &list)
@@ -233,10 +267,15 @@ func TestCommandViaRelay(t *testing.T) {
 		t.Fatalf("na relay: %+v", c)
 	}
 
-	// Status via de telefoon.
-	env.Do(t, "POST", "/v1/relay/devices/"+dev.ID+"/status", begeleider, status("pauze")).Expect(t, http.StatusNoContent)
+	// Status via de telefoon: alleen ondertekend, en een oudere status overschrijft geen nieuwere.
+	statusPath := "/v1/relay/devices/" + dev.ID + "/status"
+	env.Do(t, "POST", statusPath, begeleider, status("pauze")).Expect(t, http.StatusBadRequest)
+	env.Do(t, "POST", statusPath, env.Token(t, org, "alleen_lezen"), dev.Report(t, signing.ReportStatus, status("pauze"))).Expect(t, http.StatusForbidden)
+	old := dev.ReportAt(t, signing.ReportStatus, status("rust"), time.Now().Add(-time.Hour))
+	env.Do(t, "POST", statusPath, begeleider, dev.Report(t, signing.ReportStatus, status("pauze"))).Expect(t, http.StatusNoContent)
+	env.Do(t, "POST", statusPath, begeleider, old).Expect(t, http.StatusConflict)
 	bad := status("slapen")
-	env.Do(t, "POST", "/v1/relay/devices/"+dev.ID+"/status", begeleider, bad).Expect(t, http.StatusUnprocessableEntity)
+	env.Do(t, "POST", statusPath, begeleider, dev.Report(t, signing.ReportStatus, bad)).Expect(t, http.StatusUnprocessableEntity)
 	var rec live.StatusRecord
 	env.Do(t, "GET", "/v1/devices/"+dev.ID+"/status", begeleider, nil).Expect(t, http.StatusOK).JSON(t, &rec)
 	if rec.Online || rec.LastSeenVia == nil || *rec.LastSeenVia != "relay" || !strings.Contains(string(rec.Status), `"pauze"`) {
@@ -344,11 +383,11 @@ func TestCrossInstanceDelivery(t *testing.T) {
 	if err != nil || tok.CmdID != issued.Token.CmdID || tok.Signature != issued.Token.Signature {
 		t.Fatalf("token via B wijkt af van het token van A: %v", err)
 	}
-	send(t, pi, map[string]any{"t": "ack", "cmd_id": tok.CmdID, "result": "geweigerd", "message": "Er loopt al een activiteit."})
+	sendReport(t, pi, dev, signing.ReportCommandAck, map[string]any{"cmd_id": tok.CmdID, "result": "geweigerd", "message": "Er loopt al een activiteit."})
 	if res := read(t, staffA, "command_result"); res.str("result") != "geweigerd" {
 		t.Fatalf("resultaat bij A: %v", res)
 	}
-	send(t, pi, status("uitnodiging"))
+	sendReport(t, pi, dev, signing.ReportStatus, status("uitnodiging"))
 	for {
 		m := read(t, staffA, "device_status")
 		if strings.Contains(string(m["status"]), `"uitnodiging"`) {
@@ -408,7 +447,7 @@ func TestStaffWebSocketAuth(t *testing.T) {
 	// En krijgt geen updates van apparaten van een andere organisatie.
 	staff := dialStaff(t, env, env.Token(t, other, "admin"), "")
 	pi := dialDevice(t, env, dev.Token)
-	send(t, pi, status("rust"))
+	sendReport(t, pi, dev, signing.ReportStatus, status("rust"))
 	send(t, staff, map[string]any{"t": "ping"})
 	rctx, rcancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer rcancel()

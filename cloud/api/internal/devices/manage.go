@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/auth"
+	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/db"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/httpx"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/sync"
 )
@@ -217,27 +218,9 @@ func (a *api) revoke(w http.ResponseWriter, r *http.Request) error {
 	var d Device
 	changed := false
 	err = a.staffTx(r, func(tx pgx.Tx) error {
-		var pub []byte
-		var revoked bool
-		err := tx.QueryRow(r.Context(), `SELECT public_key, revoked_at IS NOT NULL FROM devices WHERE id = $1 FOR UPDATE`, id).
-			Scan(&pub, &revoked)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errDeviceNotFound
-		}
-		if err != nil {
+		var err error
+		if changed, err = revokeDevice(r, tx, ident, id, "device.revoked"); err != nil {
 			return err
-		}
-		if !revoked {
-			changed = true
-			if _, err := tx.Exec(r.Context(), `UPDATE devices SET revoked_at = now() WHERE id = $1`, id); err != nil {
-				return err
-			}
-			if err := tombstoneKey(r, tx, id, ed25519.PublicKey(pub)); err != nil {
-				return err
-			}
-			if err := audit(r, tx, ident.OrgID, userPtr(ident), nil, "device.revoked", id, nil); err != nil {
-				return err
-			}
 		}
 		d, err = a.loadDevice(r, tx, id, false)
 		return err
@@ -250,5 +233,56 @@ func (a *api) revoke(w http.ResponseWriter, r *http.Request) error {
 		d.Online = false
 	}
 	httpx.WriteJSON(w, http.StatusOK, d)
+	return nil
+}
+
+// revokeDevice ontkoppelt een apparaat binnen tx: revoked_at zetten, de publieke sleutel
+// onbruikbaar maken en een auditregel schrijven (actor: de medewerker of het apparaat zelf).
+// changed is false als het apparaat al ontkoppeld was.
+func revokeDevice(r *http.Request, tx pgx.Tx, actor auth.Identity, id, action string) (bool, error) {
+	var pub []byte
+	var revoked bool
+	err := tx.QueryRow(r.Context(), `SELECT public_key, revoked_at IS NOT NULL FROM devices WHERE id = $1 FOR UPDATE`, id).
+		Scan(&pub, &revoked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, errDeviceNotFound
+	}
+	if err != nil || revoked {
+		return false, err
+	}
+	if _, err := tx.Exec(r.Context(), `UPDATE devices SET revoked_at = now() WHERE id = $1`, id); err != nil {
+		return false, err
+	}
+	if err := tombstoneKey(r, tx, id, ed25519.PublicKey(pub)); err != nil {
+		return false, err
+	}
+	var device *string
+	if actor.Kind == auth.KindDevice {
+		device = &actor.DeviceID
+	}
+	return true, audit(r, tx, actor.OrgID, userPtr(actor), device, action, id, nil)
+}
+
+// unpair is POST /v1/device/unpair: de slingbag ontkoppelt zichzelf (bijvoorbeeld na het
+// wissen van de koppeling op het apparaat). Daarna werkt het apparaattoken meteen niet meer.
+func (a *api) unpair(w http.ResponseWriter, r *http.Request) error {
+	if a.d.DB == nil {
+		return errNoDB
+	}
+	ident := auth.MustFromContext(r.Context())
+	var changed bool
+	err := db.WithDeviceTx(r.Context(), a.d.DB, ident.OrgID, func(tx pgx.Tx) error {
+		var err error
+		changed, err = revokeDevice(r, tx, ident, ident.DeviceID, "device.unpaired")
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if changed {
+		a.hub.Kick(r.Context(), ident.OrgID, ident.DeviceID)
+		httpx.Logger(r.Context()).Info("slingbag heeft zichzelf ontkoppeld")
+	}
+	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

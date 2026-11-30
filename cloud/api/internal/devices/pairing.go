@@ -2,6 +2,7 @@ package devices
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -160,37 +161,62 @@ func (a *api) claim(w http.ResponseWriter, r *http.Request) error {
 		return httpx.Validation(fields)
 	}
 	info, _ := json.Marshal(req.DeviceInfo)
-	pub, err := signing.VerifyPairingClaim(signing.PairingClaim{Code: req.Code, PublicKey: req.PublicKey, DeviceInfo: info, Proof: req.Proof})
-	if err != nil {
-		return httpx.BadRequest("Het bewijs bij dit koppelverzoek klopt niet.")
+
+	// De organisatie is nog onbekend: opzoeken via de SECURITY DEFINER-functie. Die geeft ook een
+	// al gebruikte code (voor een herhaald verzoek), maar geen verlopen of verbrande code.
+	var codeID, orgID, clientID string
+	var used bool
+	var pairedDevice *string
+	err := a.d.DB.QueryRow(r.Context(), `SELECT pairing_code_id::text, org_id::text, client_id::text, used, device_id::text
+		FROM slingbag_pairing_lookup_v2($1)`, CodeHash(req.Code)).Scan(&codeID, &orgID, &clientID, &used, &pairedDevice)
+	codeFound := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
 	}
 
-	// De organisatie is nog onbekend: opzoeken via de SECURITY DEFINER-functie (alleen geldige codes).
-	var codeID, orgID, clientID string
-	err = a.d.DB.QueryRow(r.Context(), `SELECT pairing_code_id::text, org_id::text, client_id::text FROM slingbag_pairing_lookup($1)`,
-		CodeHash(req.Code)).Scan(&codeID, &orgID, &clientID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return httpx.NotFound("Deze koppelcode is onbekend, verlopen of al gebruikt. Vraag een nieuwe code aan.")
+	pub, proofErr := signing.VerifyPairingClaim(signing.PairingClaim{Code: req.Code, PublicKey: req.PublicKey, DeviceInfo: info, Proof: req.Proof})
+	if proofErr != nil {
+		if codeFound {
+			a.pairingFailed(r, codeID)
+		}
+		return httpx.BadRequest("Het bewijs bij dit koppelverzoek klopt niet.")
 	}
-	if err != nil {
-		return err
+	if !codeFound {
+		return httpx.NotFound("Deze koppelcode is onbekend of verlopen. Vraag een nieuwe code aan.")
 	}
 
 	fp := signing.KeyFingerprint(pub)
 	var deviceID string
+	retry := false
 	err = db.WithOrgTx(r.Context(), a.d.DB, db.Scope{OrgID: orgID, Role: db.RoleSystem}, func(tx pgx.Tx) error {
-		var used bool
 		var expires time.Time
-		err := tx.QueryRow(r.Context(), `SELECT used_at IS NOT NULL, expires_at FROM pairing_codes WHERE id = $1 FOR UPDATE`, codeID).
-			Scan(&used, &expires)
+		var burned bool
+		err := tx.QueryRow(r.Context(), `SELECT used_at IS NOT NULL, device_id::text, expires_at, burned_at IS NOT NULL
+			FROM pairing_codes WHERE id = $1 FOR UPDATE`, codeID).Scan(&used, &pairedDevice, &expires, &burned)
 		if err != nil {
 			return err
 		}
-		if used {
-			return httpx.Conflict("Deze koppelcode is al gebruikt.")
+		if burned || !time.Now().Before(expires) {
+			return httpx.NotFound("Deze koppelcode is onbekend of verlopen. Vraag een nieuwe code aan.")
 		}
-		if !time.Now().Before(expires) {
-			return httpx.NotFound("Deze koppelcode is verlopen. Vraag een nieuwe code aan.")
+		if used {
+			// Een herhaald verzoek van hetzelfde apparaat (zelfde code, zelfde sleutel, code nog
+			// geldig) krijgt hetzelfde antwoord, bijvoorbeeld als het eerste antwoord onderweg
+			// verloren ging. Elk ander hergebruik is een conflict.
+			if pairedDevice != nil {
+				var key []byte
+				var revoked bool
+				err := tx.QueryRow(r.Context(), `SELECT public_key, revoked_at IS NOT NULL FROM devices WHERE id = $1`, *pairedDevice).
+					Scan(&key, &revoked)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if err == nil && !revoked && bytes.Equal(key, pub) {
+					deviceID, retry = *pairedDevice, true
+					return nil
+				}
+			}
+			return errCodeReused
 		}
 		var archived bool
 		if err := tx.QueryRow(r.Context(), `SELECT archived_at IS NOT NULL FROM clients WHERE id = $1`, clientID).Scan(&archived); err != nil {
@@ -232,13 +258,41 @@ func (a *api) claim(w http.ResponseWriter, r *http.Request) error {
 		}
 		return audit(r, tx, orgID, nil, &deviceID, "device.paired", deviceID, map[string]any{"client_id": clientID, "fingerprint": fp})
 	})
+	if errors.Is(err, errCodeReused) {
+		a.pairingFailed(r, codeID)
+	}
 	if err != nil {
 		return err
 	}
-	httpx.Logger(r.Context()).Info("slingbag gekoppeld", "org_id", orgID, "device_id", deviceID)
+	if retry {
+		httpx.Logger(r.Context()).Info("koppelverzoek herhaald; zelfde antwoord", "org_id", orgID, "device_id", deviceID)
+	} else {
+		httpx.Logger(r.Context()).Info("slingbag gekoppeld", "org_id", orgID, "device_id", deviceID)
+	}
 	httpx.WriteJSON(w, http.StatusCreated, ClaimResult{DeviceID: deviceID, OrgID: orgID, ClientID: clientID,
 		CloudKeys: a.d.PublicKeys(), APIBase: a.apiBase(r)})
 	return nil
+}
+
+// MaxPairingFailures is het aantal mislukte pogingen waarna een koppelcode verbrandt.
+const MaxPairingFailures = 5
+
+var errCodeReused = httpx.Conflict("Deze koppelcode is al gebruikt.")
+
+// pairingFailed telt een mislukte poging voor een bestaande code (fout bewijs of hergebruik door
+// een ander apparaat). De teller staat in de database, dus de grens geldt voor alle
+// API-instanties samen; bij MaxPairingFailures verbrandt de code (slingbag_pairing_failed).
+func (a *api) pairingFailed(r *http.Request, codeID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	var n int
+	if err := a.d.DB.QueryRow(ctx, `SELECT slingbag_pairing_failed($1::uuid)`, codeID).Scan(&n); err != nil {
+		httpx.Logger(r.Context()).Warn("mislukte koppelpoging niet geteld", "fout", err)
+		return
+	}
+	if n >= MaxPairingFailures {
+		httpx.Logger(r.Context()).Warn("koppelcode verbrand na te veel mislukte pogingen", "pogingen", n)
+	}
 }
 
 // tombstoneKey vervangt de publieke sleutel van een ontkoppeld apparaat door een waarde die bij

@@ -153,6 +153,9 @@ type SettingsInput struct {
 	TrendsModel        *string  `json:"trends_model"`
 	ReasoningEffort    *string  `json:"reasoning_effort"`
 	MonthlyBudgetEUR   OptFloat `json:"monthly_budget_eur"`
+	// ZDROnly: alleen aanbieders zonder opslag (standaard aan). Uitzetten kan alleen een admin
+	// (PUT /v1/ai/settings is een beheerroute) en komt als eigen regel in het auditlog.
+	ZDROnly *bool `json:"zdr_only"`
 }
 
 // OptFloat onderscheidt "niet meegestuurd" van "null" (budget weghalen).
@@ -221,6 +224,8 @@ func (in SettingsInput) Apply(s Settings, catalog []Model) (Settings, map[string
 			s.MonthlyBudgetEUR = v
 		}
 	}
-	s.ZDROnly = true
+	if in.ZDROnly != nil {
+		s.ZDROnly = *in.ZDROnly
+	}
 	return s, errs
 }

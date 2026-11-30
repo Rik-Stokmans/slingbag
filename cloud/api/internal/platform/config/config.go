@@ -33,6 +33,9 @@ type Config struct {
 	OIDCIssuer   string // OIDC_ISSUER
 	OIDCAudience string // OIDC_AUDIENCE (client-id van de API)
 	OIDCJWKSURL  string // OIDC_JWKS_URL; leeg = <issuer>/discovery/v2.0/keys
+	// Issuers waarvan het e-mailadres ook zonder email_verified=true geldt als geverifieerd
+	// (bijvoorbeeld Entra External ID, dat e-mail bij het aanmelden controleert).
+	OIDCTrustEmailIssuers []string // OIDC_TRUST_EMAIL_ISSUERS, kommagescheiden
 
 	// Alleen in dev: lokaal uitgegeven tokens.
 	DevTokenSecret string // DEV_TOKEN_SECRET; leeg = willekeurig per start
@@ -51,6 +54,9 @@ type Config struct {
 	DefaultSTTModel    string // AI_TRANSCRIPTION_MODEL
 	DefaultTTSModel    string // AI_SPEECH_MODEL
 	DefaultTrendsModel string // AI_TRENDS_MODEL
+	// Omrekenkoers van de AI-kosten (OpenRouter rekent in dollars) naar euro's voor het
+	// maandbudget van een organisatie.
+	USDEURRate float64 // USD_EUR_RATE, standaard 0.92
 
 	DeviceTokenTTL  time.Duration // DEVICE_TOKEN_TTL, standaard 15m
 	CommandTokenTTL time.Duration // COMMAND_TOKEN_TTL, standaard 60s
@@ -66,6 +72,9 @@ const (
 	DefaultTTSModel    = "google/gemini-3.8-flash-lite-tts"
 	DefaultTrendsModel = "anthropic/claude-sonnet-5.5"
 )
+
+// DefaultUSDEURRate is de standaardkoers van dollar naar euro (USD_EUR_RATE) voor het AI-budget.
+const DefaultUSDEURRate = 0.92
 
 // Load leest de configuratie met getenv (os.Getenv in productie, een map in tests).
 func Load(getenv func(string) string) (Config, error) {
@@ -116,6 +125,16 @@ func Load(getenv func(string) string) (Config, error) {
 		DeviceTokenTTL:     duration("DEVICE_TOKEN_TTL", 15*time.Minute),
 		CommandTokenTTL:    duration("COMMAND_TOKEN_TTL", 60*time.Second),
 		PairingCodeTTL:     duration("PAIRING_CODE_TTL", 15*time.Minute),
+		USDEURRate:         DefaultUSDEURRate,
+	}
+	c.OIDCTrustEmailIssuers = splitList(get("OIDC_TRUST_EMAIL_ISSUERS", ""))
+	if v := get("USD_EUR_RATE", ""); v != "" {
+		rate, err := strconv.ParseFloat(v, 64)
+		if err != nil || rate <= 0 || rate > 10 {
+			errs = append(errs, fmt.Errorf("USD_EUR_RATE: geef een koers groter dan 0, bijvoorbeeld 0.92 (kreeg %q)", v))
+		} else {
+			c.USDEURRate = rate
+		}
 	}
 	if c.OIDCJWKSURL == "" && c.OIDCIssuer != "" {
 		c.OIDCJWKSURL = strings.TrimSuffix(c.OIDCIssuer, "/") + "/discovery/v2.0/keys"

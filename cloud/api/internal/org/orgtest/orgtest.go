@@ -51,6 +51,7 @@ type Env struct {
 	DB      *testdb.DB
 	Handler http.Handler
 	Logs    *SafeBuffer
+	OIDC    *auth.OIDCVerifier // de nep-aanbieder; TrustEmailIssuers is in een test aan te passen
 	oidcKey *rsa.PrivateKey
 }
 
@@ -105,8 +106,9 @@ func New(t *testing.T) *Env {
 
 	logger := slog.New(slog.NewJSONHandler(e.Logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	dev := auth.NewDevIssuer("orgtest-geheim")
+	e.OIDC = auth.NewOIDCVerifier(Issuer, Audience, srv.URL)
 	authn := &auth.StaffAuthenticator{
-		OIDC:        auth.NewOIDCVerifier(Issuer, Audience, srv.URL),
+		OIDC:        e.OIDC,
 		Dev:         dev,
 		Memberships: auth.DBMemberships{Pool: d.App},
 	}
@@ -132,10 +134,11 @@ func (e *Env) Login(email, orgSlug, role string) User {
 	return User{Token: out.Token, Identity: out.Identity}
 }
 
-// OIDCToken maakt een geldig OIDC-token van de nep-aanbieder.
+// OIDCToken maakt een geldig OIDC-token van de nep-aanbieder, met email_verified=true
+// (mutate kan dat aanpassen of weghalen).
 func (e *Env) OIDCToken(subject, email string, mutate func(jwt.MapClaims)) User {
 	e.t.Helper()
-	claims := jwt.MapClaims{"iss": Issuer, "aud": Audience, "sub": subject, "email": email,
+	claims := jwt.MapClaims{"iss": Issuer, "aud": Audience, "sub": subject, "email": email, "email_verified": true,
 		"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix()}
 	if mutate != nil {
 		mutate(claims)

@@ -54,6 +54,9 @@ type ChatRequest struct {
 	MaxTokens int
 	JSON      bool   // response_format json_object
 	Effort    string // reasoning effort; leeg = niet meesturen
+	// AllowNonZDR: ook aanbieders die gegevens tijdelijk bewaren (zdr_only van de organisatie
+	// staat uit). De nulwaarde is veilig: alleen aanbieders zonder opslag.
+	AllowNonZDR bool
 }
 
 // Usage is wat een aanroep kostte, zoals de aanbieder het teruggeeft.

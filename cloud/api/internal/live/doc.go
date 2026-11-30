@@ -8,8 +8,13 @@
 //	GET   /v1/devices/{deviceId}/commands            recente opdrachten met resultaat
 //	GET   /v1/devices/{deviceId}/status              laatst bekende status en of het apparaat online is
 //	GET   /v1/live/ws                                WebSocket voor medewerkers (subprotocollen slingbag.v1 en bearer.<token>)
-//	POST  /v1/relay/devices/{deviceId}/status        status doorgegeven door de telefoon
-//	POST  /v1/relay/devices/{deviceId}/command-acks  bevestiging doorgegeven door de telefoon
+//	POST  /v1/relay/devices/{deviceId}/status        status doorgegeven door de telefoon (admin, begeleider)
+//	POST  /v1/relay/devices/{deviceId}/command-acks  bevestiging doorgegeven door de telefoon (admin, begeleider)
+//
+// Status en bevestigingen zijn altijd door het apparaat ondertekend (signing.DeviceReport,
+// domein slingbag/device-report/v1), via de WebSocket ({"t":"report","report":{…}}) en via de
+// telefoon. Een oudere status overschrijft geen nieuwere (devices.last_status_report_at).
+// Een volume-opdracht past ook clients.volume aan, zodat het volgende pakket dat volume houdt.
 //
 // Opbouw (bibliotheek: github.com/coder/websocket):
 //   - Hub houdt per instantie de verbonden apparaten en medewerkers bij. Elke verbinding heeft een

@@ -15,4 +15,6 @@ func NewLimiterForTest(perMinute int, now func() time.Time) LimiterForTest {
 
 func (l LimiterForTest) Allow(key string) (bool, int) { return l.l.allow(key) }
 
-func ClientIPForTest(r *http.Request, trustProxy bool) string { return clientIP(r, trustProxy) }
+func ClientIPForTest(r *http.Request, trustProxy bool, hops int) string {
+	return clientIP(r, trustProxy, hops)
+}

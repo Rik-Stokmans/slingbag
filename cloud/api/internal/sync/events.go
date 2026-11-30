@@ -102,10 +102,17 @@ func (b EventBatch) Validate() map[string]string {
 		fields["events"] = fmt.Sprintf("Stuur hooguit %d gebeurtenissen per keer.", MaxBatchEvents)
 		return fields
 	}
+	seen := make(map[int64]int, len(b.Events))
 	for i, e := range b.Events {
 		at := func(f string) string { return fmt.Sprintf("events[%d].%s", i, f) }
 		if e.Seq < 1 || e.Seq > 1<<53-1 {
 			fields[at("seq")] = "seq moet een geheel getal van 1 of hoger zijn."
+		}
+		// Een seq twee keer in één batch: welke van de twee telt is niet te zeggen, dus weigeren.
+		if first, dup := seen[e.Seq]; dup {
+			fields[at("seq")] = fmt.Sprintf("seq %d komt ook voor bij events[%d]; elke seq mag één keer in een batch.", e.Seq, first)
+		} else {
+			seen[e.Seq] = i
 		}
 		if _, err := time.Parse(time.RFC3339, e.TS); err != nil {
 			fields[at("ts")] = "Gebruik een tijd met offset, bijvoorbeeld 2026-11-30T10:30:00+01:00."

@@ -22,7 +22,18 @@ type Organisation struct {
 	Name      string    `json:"name"`
 	Slug      string    `json:"slug"`
 	CreatedAt time.Time `json:"created_at"`
+	// TranscriptRetentionDays: zoveel dagen blijven opt-in transcripties bewaard (1 tot 90).
+	TranscriptRetentionDays int `json:"transcript_bewaartermijn_dagen"`
 }
+
+const orgColumns = `id::text, name, slug, created_at, transcript_bewaartermijn_dagen`
+
+func scanOrganisation(row pgx.Row, o *Organisation) error {
+	return row.Scan(&o.ID, &o.Name, &o.Slug, &o.CreatedAt, &o.TranscriptRetentionDays)
+}
+
+// MaxTranscriptRetentionDays is de langste bewaartermijn voor transcripties.
+const MaxTranscriptRetentionDays = 90
 
 // Location is een locatie van de organisatie (openapi: Location).
 type Location struct {
@@ -39,8 +50,7 @@ func getOrganisation(d *app.Deps) httpx.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		var o Organisation
 		err := db.WithOrgTx(r.Context(), d.DB, req.Scope(r), func(tx pgx.Tx) error {
-			return tx.QueryRow(r.Context(), `SELECT id::text, name, slug, created_at FROM organisations`).
-				Scan(&o.ID, &o.Name, &o.Slug, &o.CreatedAt)
+			return scanOrganisation(tx.QueryRow(r.Context(), `SELECT `+orgColumns+` FROM organisations`), &o)
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.NotFound("Deze organisatie bestaat niet (meer).")
@@ -56,7 +66,8 @@ func getOrganisation(d *app.Deps) httpx.HandlerFunc {
 func updateOrganisation(d *app.Deps) httpx.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		var in struct {
-			Name *string `json:"name"`
+			Name                    *string `json:"name"`
+			TranscriptRetentionDays *int    `json:"transcript_bewaartermijn_dagen"`
 		}
 		if err := httpx.DecodeJSON(w, r, &in); err != nil {
 			return err
@@ -68,16 +79,28 @@ func updateOrganisation(d *app.Deps) httpx.HandlerFunc {
 				f.Add("name", "Geef een naam van 1 tot 120 tekens.")
 			}
 		}
+		if v := in.TranscriptRetentionDays; v != nil && (*v < 1 || *v > MaxTranscriptRetentionDays) {
+			f.Add("transcript_bewaartermijn_dagen", "Kies een bewaartermijn van 1 tot en met 90 dagen.")
+		}
 		if err := f.Err(); err != nil {
 			return err
 		}
 		var o Organisation
 		err := db.WithOrgTx(r.Context(), d.DB, req.Scope(r), func(tx pgx.Tx) error {
-			if err := tx.QueryRow(r.Context(), `UPDATE organisations SET name = coalesce($1, name)
-				RETURNING id::text, name, slug, created_at`, in.Name).Scan(&o.ID, &o.Name, &o.Slug, &o.CreatedAt); err != nil {
+			var oldDays int
+			if err := tx.QueryRow(r.Context(), `SELECT transcript_bewaartermijn_dagen FROM organisations`).Scan(&oldDays); err != nil {
 				return err
 			}
-			return Audit(r.Context(), tx, "org.updated", "organisation", o.ID, nil)
+			if err := scanOrganisation(tx.QueryRow(r.Context(), `UPDATE organisations SET name = coalesce($1, name),
+				transcript_bewaartermijn_dagen = coalesce($2, transcript_bewaartermijn_dagen)
+				RETURNING `+orgColumns, in.Name, in.TranscriptRetentionDays), &o); err != nil {
+				return err
+			}
+			var details map[string]any
+			if oldDays != o.TranscriptRetentionDays {
+				details = map[string]any{"transcript_bewaartermijn_dagen": [2]int{oldDays, o.TranscriptRetentionDays}}
+			}
+			return Audit(r.Context(), tx, "org.updated", "organisation", o.ID, details)
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.NotFound("Deze organisatie bestaat niet (meer).")
