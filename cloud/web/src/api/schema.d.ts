@@ -1997,6 +1997,24 @@ export interface components {
                 [key: string]: number;
             };
             by_hour?: number[];
+            /**
+             * @description Optioneel. Per categorie het aantal gesprekken waarin dezelfde soort vraag (zelfde
+             *     categorie) die dag al eerder was gesteld. Afgeleid uit de samenvattingen, nooit uit tekst.
+             */
+            repeated_questions?: {
+                [key: string]: number;
+            };
+            /** @description Optioneel. Begeleiderhulp per activiteit en stap, uit hulp_begeleider-gebeurtenissen. */
+            caretaker_help_by_step?: {
+                /** @description Activiteit-id (key) op de Pi. */
+                activity: string;
+                step: number | null;
+                count: number;
+                /** @description Per soort (aanwijzing, voorgedaan, overgenomen). */
+                by_kind?: {
+                    [key: string]: number;
+                };
+            }[];
         };
         TrendAggregates: {
             /** Format: uuid */
