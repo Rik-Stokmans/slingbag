@@ -1,28 +1,25 @@
 // Package templates is de eigenaar van: sjablonen voor activiteiten en hun onveranderlijke versies.
 //
-// Status: alleen een lege Register-functie. De eigenaar van dit pakket bouwt de logica hier,
-// zonder gedeelde bestanden aan te passen (cmd/api/main.go roept Register al aan).
+// Routes (tag "templates"); lezen mag iedere medewerker, wijzigen alleen admin en begeleider:
 //
-// Routes (tag "templates"):
-//
-//	GET/POST          /v1/templates
-//	GET/PATCH         /v1/templates/{templateId}            titel, beschrijving, categorie
+//	GET/POST          /v1/templates                          nieuw sjabloon = versie 1
+//	GET/PATCH         /v1/templates/{templateId}             titel, beschrijving, categorie (geen nieuwe versie)
 //	POST              /v1/templates/{templateId}/archive
-//	GET/POST          /v1/templates/{templateId}/versions   nieuwe versie = nieuwe rij
+//	GET/POST          /v1/templates/{templateId}/versions    nieuwe versie direct publiceren
 //	GET               /v1/templates/{templateId}/versions/{version}
+//	GET/PUT/DELETE    /v1/templates/{templateId}/draft       concept van de volgende versie
+//	POST              /v1/templates/{templateId}/draft/publish
 //
-// Tabellen: activity_templates, template_versions (onveranderlijk door een trigger).
+// Tabellen: activity_templates (met het concept in draft_*-kolommen, migratie 0020) en
+// template_versions (onveranderlijk door een trigger).
 //
-// Te bouwen:
-//   - Een versie bevat de inhoud van één activiteit in het formaat van config.json zonder id:
+// Werking:
+//   - Een versie bevat één activiteit in het formaat van config.json zonder id (Content):
 //     naam, uitnodiging, stappen (tekst, opname=null, optioneel kort), afsluiting, optioneel en.
-//     Valideer met dezelfde regels als slingbag/config.py (kort hooguit 200 tekens, minstens één stap).
-//   - Een nieuwe versie verhoogt activity_templates.latest_version in dezelfde transactie.
-//   - Wijzigen kan alleen door een nieuwe versie te maken; cliënten blijven op hun vastgepinde
-//     versie tot iemand ze bijwerkt (zie internal/clients).
-//   - Alleen admin en begeleider mogen schrijven; alleen_lezen mag lezen.
-//
-// Algemene regels: alle databasetoegang via db.WithOrgTx met auth.Identity.Scope(); fouten via
-// httpx; routes met Go 1.22-patronen ("GET /v1/…/{id}"); contract eerst in openapi.yaml; tests
-// met testdb (echte PostgreSQL onder RLS).
+//     Validate gebruikt dezelfde regels als slingbag/config.py plus de grenzen uit het contract.
+//   - Concept → publiceren: het concept onthoudt op welke versie het is gebaseerd. Is er intussen
+//     een nieuwere versie, dan weigert publiceren met 409 en moet het concept opnieuw worden
+//     opgeslagen. Publiceren maakt een nieuwe rij en verhoogt latest_version in één transactie
+//     (met de sjabloonrij vergrendeld, dus geen dubbele versienummers).
+//   - Cliënten blijven op hun vastgepinde versie tot iemand ze bijwerkt (internal/clients).
 package templates
