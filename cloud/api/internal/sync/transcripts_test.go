@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -184,4 +185,53 @@ func TestTranscriptsOptIn(t *testing.T) {
 	// Een ontkoppeld apparaat kan niets meer sturen.
 	env.Do(t, "POST", "/v1/devices/"+dev.ID+"/revoke", admin, nil).Expect(t, http.StatusOK)
 	env.Do(t, "PUT", "/v1/device/conversations/gesprek-003/transcript", dev.Token, transcriptBody("x")).Expect(t, http.StatusForbidden)
+}
+
+// Race: een admin zet transcripten_delen uit terwijl de slingbag net een transcriptie stuurt.
+// Eerder las de upload de vlag zonder de cliëntrij te vergrendelen. Was het uitzetten (vlag uit en
+// bestaande transcripties verwijderd) al bezig maar nog niet bevestigd, dan las de upload nog "aan",
+// schreef zijn transcriptie en bleef die na het uitzetten gewoon staan. Nu wacht de upload op het
+// uitzetten en ziet hij daarna de vlag uit.
+func TestTranscriptUploadWaitsForFlagOff(t *testing.T) {
+	env := devicestest.New(t)
+	org := devicestest.SeedOrg(t, env.DB, "linde")
+	dev := env.Pair(t, org, devicestest.NewDeviceKey(t))
+	ctx := context.Background()
+	if _, err := env.DB.Admin.Exec(ctx, `UPDATE clients SET transcripten_delen = true WHERE id = $1`, org.Client); err != nil {
+		t.Fatal(err)
+	}
+	// Het uitzetten zoals setTranscripts het doet, maar nog niet bevestigd.
+	tx, err := env.DB.Admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `UPDATE clients SET transcripten_delen = false WHERE id = $1`, org.Client); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM conversation_transcripts WHERE client_id = $1`, org.Client); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int, 1)
+	go func() {
+		done <- env.Do(t, "PUT", "/v1/device/conversations/race-001/transcript", dev.Token, transcriptBody("Welke dag is het?")).Status
+	}()
+	select {
+	case status := <-done:
+		t.Fatalf("de upload wachtte niet op het uitzetten (status %d)", status)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status := <-done; status != http.StatusForbidden {
+		t.Fatalf("upload na uitzetten: status %d, verwacht 403", status)
+	}
+	var n int
+	if err := env.DB.Admin.QueryRow(ctx, `SELECT count(*) FROM conversation_transcripts WHERE client_id = $1`, org.Client).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("%d transcriptie(s) bleven staan na het uitzetten", n)
+	}
 }

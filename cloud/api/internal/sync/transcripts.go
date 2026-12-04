@@ -138,10 +138,8 @@ func (s *Service) uploadTranscript(w http.ResponseWriter, r *http.Request) error
 	created := false
 	err = s.transcriptTx(r, func(tx pgx.Tx) error {
 		var clientID *string
-		var enabled, archived *bool
-		err := tx.QueryRow(r.Context(), `SELECT d.client_id::text, c.transcripten_delen, c.archived_at IS NOT NULL
-			FROM devices d LEFT JOIN clients c ON c.id = d.client_id
-			WHERE d.id = $1 AND d.revoked_at IS NULL FOR SHARE OF d`, id.DeviceID).Scan(&clientID, &enabled, &archived)
+		err := tx.QueryRow(r.Context(), `SELECT client_id::text FROM devices
+			WHERE id = $1 AND revoked_at IS NULL FOR SHARE`, id.DeviceID).Scan(&clientID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.Forbidden("Dit apparaat is ontkoppeld.")
 		}
@@ -151,12 +149,25 @@ func (s *Service) uploadTranscript(w http.ResponseWriter, r *http.Request) error
 		if clientID == nil {
 			return httpx.Conflict("Dit apparaat hoort nog niet bij een cliënt.")
 		}
+		// De cliëntrij wordt gedeeld vergrendeld tot het einde van de transactie. Zet een admin
+		// tegelijk transcripten_delen uit (of archiveert hij de cliënt), dan wacht een van beide op de
+		// ander: of deze upload ziet de vlag al uit, of het uitzetten ziet deze transcriptie en
+		// verwijdert hem. Zonder die vergrendeling kon een upload net na het verwijderen blijven staan.
+		var enabled, archived bool
+		err = tx.QueryRow(r.Context(), `SELECT transcripten_delen, archived_at IS NOT NULL FROM clients
+			WHERE id = $1 FOR SHARE`, *clientID).Scan(&enabled, &archived)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.Conflict("Dit apparaat hoort nog niet bij een cliënt.")
+		}
+		if err != nil {
+			return err
+		}
 		// Een gearchiveerde cliënt krijgt geen nieuwe gegevens meer, ook geen transcripties.
-		if archived != nil && *archived {
+		if archived {
 			return httpx.Forbidden("Deze cliënt is gearchiveerd. Er worden geen transcripties meer bewaard.")
 		}
 		// De vlag telt op het moment van ontvangen, niet toen het gesprek plaatsvond.
-		if enabled == nil || !*enabled {
+		if !enabled {
 			return httpx.Forbidden("Transcripties delen staat voor deze cliënt uit. Alleen de samenvatting wordt bewaard.")
 		}
 		err = tx.QueryRow(r.Context(), `INSERT INTO conversation_transcripts (org_id, device_id, client_id, conversation_id,

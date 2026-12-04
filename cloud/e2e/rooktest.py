@@ -686,8 +686,17 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
         # De samenvatting in de cloud blijft zonder gesprekstekst.
         _, conv = api.call("GET", f"/v1/clients/{ctx['client']}/conversations", token=ctx["staff"])
         check("morgen" not in json.dumps(conv), "gesprekstekst in de samenvattingen")
+        # Zet de admin delen weer uit, dan verdwijnt ook wat al in de cloud staat (met een auditregel).
+        api.call("PATCH", f"/v1/clients/{ctx['client']}", {"transcripten_delen": False}, token=ctx["admin"])
+        _, lst = api.call("GET", tpath, token=ctx["staff"])
+        check(lst["transcripten_delen"] is False and lst["items"] == [], f"transcripten na uitzetten: {lst}")
+        status, _ = api.call("GET", f"/v1/transcripts/{items[0]['id']}", token=ctx["staff"], expect=None)
+        check(status == 404, f"transcript na uitzetten gaf {status}")
+        _, audit = api.call("GET", "/v1/audit-log?limit=200", token=ctx["admin"])
+        check("client.transcripten_verwijderd" in [a["action"] for a in audit["items"]],
+              "client.transcripten_verwijderd ontbreekt in het auditlog")
     do("Transcripten: uit = niets gestuurd en upload geweigerd (403); na aanzetten door de admin komt het transcript, "
-       "alleen admin/begeleider leest het, met auditregel", transcripts)
+       "alleen admin/begeleider leest het, met auditregel; weer uitzetten verwijdert het", transcripts)
 
     # 11. Trends --------------------------------------------------------------------------------
     def trends():
