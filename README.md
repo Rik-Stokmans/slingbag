@@ -313,6 +313,14 @@ curl -fsSL https://github.com/Rik-Stokmans/slingbag/releases/latest/download/ins
 | Hulpknop hoort niets | `arecord -l` moet de USB-microfoon tonen. Opnameniveau: `alsamixer` → F6 → microfoon → F4. Praat hij te vroeg terug, verhoog dan *Na zoveel seconden stilte*. |
 | "Ik kan je nu niet goed helpen" | Geen internet, geen sleutel of geen tegoed. *Test verbinding* in de app laat zien welke. |
 
+## AI-gebruik
+
+<img src="https://mmmlabel.tech/wp-content/themes/mmmlabel/icons/color/128px/cyborg/cyborg.svg" alt="MMM-label Cyborg" width="64" align="left">
+
+**MMM-label: Cyborg** — gemaakt samen met generatieve AI ([Me & My Machine-labels](https://mmmlabel.tech)). Deze software en de documentatie zijn gemaakt in samenwerking met AI-assistenten (Claude Code en Codex). Ik bepaalde de eisen, het ontwerp en de keuzes en gaf daarvoor uitgebreide opdrachten; de AI schreef en herschreef code, tests en documentatie, en voerde de tests uit. Ik controleer het resultaat, kan elke keuze toelichten en blijf volledig verantwoordelijk voor de software.
+
+<br clear="left">
+
 ## Externe onderdelen
 
 - [Piper](https://github.com/rhasspy/piper) (MIT-licentie), release 2023.11.14-2 voor Linux arm64.
