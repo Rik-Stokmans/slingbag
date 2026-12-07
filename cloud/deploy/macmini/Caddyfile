@@ -1,0 +1,100 @@
+# Caddy voor het slingbag-platform op de Mac mini (alleen lokaal netwerk).
+#
+# Dit is een eigen Caddy-instantie, los van een andere Caddy die al op de Mac draait. Voeg deze
+# sites nooit toe aan een Caddy die via een tunnel of portforward vanaf internet bereikbaar is.
+#
+# run-caddy.sh vult de {$...}-waarden in vanuit ~/slingbag-cloud/env:
+#   SLINGBAG_SITES       bijvoorbeeld "https://riks-mac-mini.local, https://192.168.2.105"
+#   SLINGBAG_HOME        map met web-app, CA-gegevens en logs
+#   SLINGBAG_HTTP_PORT   poort voor het CA-certificaat en de doorverwijzing naar HTTPS
+#   SLINGBAG_HTTPS_PORT  poort voor de web-app en de API
+#   SLINGBAG_API_PORT    poort van de Go-API op 127.0.0.1
+#
+# Certificaten komen van Caddy's eigen CA ("tls internal"). Het rootcertificaat staat in
+# {$SLINGBAG_HOME}/caddy/pki/authorities/local/root.crt; telefoons en de Pi moeten het vertrouwen
+# (zie README.md).
+{
+	admin unix/{$SLINGBAG_HOME}/run/caddy-admin.sock
+	storage file_system {$SLINGBAG_HOME}/caddy
+	http_port {$SLINGBAG_HTTP_PORT}
+	https_port {$SLINGBAG_HTTPS_PORT}
+	auto_https disable_redirects
+	# Caddy probeert zijn CA anders in de systeemsleutelhanger te zetten (vraagt sudo).
+	skip_install_trust
+	pki {
+		ca local {
+			name "Slingbag Mac mini (lokaal)"
+		}
+	}
+	log {
+		output file {$SLINGBAG_HOME}/logs/caddy.log {
+			roll_size 10MiB
+			roll_keep 3
+		}
+		format json
+		level INFO
+	}
+}
+
+(api) {
+	reverse_proxy 127.0.0.1:{$SLINGBAG_API_PORT} {
+		# AI-antwoorden komen als stream: meteen doorgeven.
+		flush_interval -1
+	}
+}
+
+{$SLINGBAG_SITES} {
+	tls internal
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+
+	# API, inclusief de WebSockets /v1/live/ws (medewerkers) en /v1/device/ws (slingbag).
+	handle /v1/* {
+		import api
+	}
+	handle /healthz {
+		import api
+	}
+	handle /readyz {
+		import api
+	}
+
+	# Het rootcertificaat, ook hier te downloaden.
+	handle /slingbag-ca.crt {
+		root * {$SLINGBAG_HOME}/caddy
+		rewrite * /pki/authorities/local/root.crt
+		header Content-Type application/x-x509-ca-cert
+		file_server
+	}
+
+	# Web-app (PWA): onbekende paden gaan naar index.html (routes van de app).
+	handle {
+		root * {$SLINGBAG_HOME}/web
+		encode zstd gzip
+		@nocache path / /index.html /sw.js /registerSW.js /manifest.webmanifest
+		header @nocache Cache-Control "no-cache"
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+# Gewone HTTP: alleen het rootcertificaat (om te installeren voordat HTTPS vertrouwd is) en een
+# doorverwijzing naar HTTPS. Controleer de vingerafdruk van het certificaat (status.sh).
+http://:{$SLINGBAG_HTTP_PORT} {
+	handle /slingbag-ca.crt {
+		root * {$SLINGBAG_HOME}/caddy
+		rewrite * /pki/authorities/local/root.crt
+		header Content-Type application/x-x509-ca-cert
+		file_server
+	}
+	handle {
+		redir https://{host}:{$SLINGBAG_HTTPS_PORT}{uri} 302
+	}
+}

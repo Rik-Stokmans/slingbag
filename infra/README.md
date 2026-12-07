@@ -1,5 +1,7 @@
 # Infrastructuur in Azure
 
+> **Huidige testhosting: de Mac mini thuis.** Om snel te testen draait het platform voorlopig op de Mac mini, alleen op het lokale netwerk en met de ontwikkel-login; zie [`cloud/deploy/macmini/README.md`](../cloud/deploy/macmini/README.md). Azure, zoals hieronder beschreven, is de latere optie voor echte organisaties, zodra de web-app een echte login (OIDC) heeft.
+
 In deze map staat de infrastructuur van het slingbag-platform als Bicep-code. Er is nog **niets uitgerold**. De template is gecontroleerd met `bicep build` en `bicep lint` (lokaal en in de workflow `cloud.yml`), maar nog niet tegen een echt Azure-abonnement uitgevoerd.
 
 ## Wat er wordt aangemaakt
