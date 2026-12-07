@@ -1,0 +1,141 @@
+name: cloud
+
+# Controles voor het cloudplatform (cloud/, infra/, docs/protocol*). Los van tests.yml, beta.yml en
+# release.yml: die blijven alleen over de Python-code van de slingbag gaan. Er wordt niets uitgerold.
+on:
+  pull_request:
+    paths:
+      - "cloud/**"
+      - "infra/**"
+      - "docs/protocol*"
+      - ".github/workflows/cloud.yml"
+  push:
+    branches: [main, testing]
+    paths:
+      - "cloud/**"
+      - "infra/**"
+      - "docs/protocol*"
+      - ".github/workflows/cloud.yml"
+  workflow_dispatch:
+    inputs:
+      rooktest:
+        description: "Ook de rooktest van het hele platform draaien (API + gesimuleerde slingbag)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    name: Go-API (vet, tests met PostgreSQL, image)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          # Alleen in deze wegwerpcontainer: de app-rol van de tests logt zonder wachtwoord in.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      TESTDB_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
+      TESTDB_REQUIRED: "1"
+    defaults:
+      run:
+        working-directory: cloud/api
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cloud/api/go.mod
+          cache-dependency-path: cloud/api/go.sum
+      - name: Rollen vooraf aanmaken (testpakketten draaien tegelijk op één server)
+        run: |
+          psql "postgres://postgres@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE slingbag_app NOLOGIN" \
+            -c "CREATE ROLE slingbag_api LOGIN NOSUPERUSER NOBYPASSRLS IN ROLE slingbag_app"
+      - name: Opmaak (gofmt)
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - name: Tests (met race detector)
+        run: go test -race -count=1 ./...
+      - name: Image bouwen (niet pushen)
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: docker build --build-arg VERSION=${{ github.sha }} -t slingbag-api:ci .
+
+  lint:
+    name: golangci-lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cloud/api/go.mod
+          cache-dependency-path: cloud/api/go.sum
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.6.2
+          working-directory: cloud/api
+
+  web:
+    name: Web-app (contract, typecheck, tests, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloud/web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: cloud/web/package-lock.json
+      - run: npm ci
+      - name: Typen gelijk aan openapi.yaml
+        run: npm run check:api
+      - run: npm run typecheck
+      - run: npm test
+      - name: Productiebouw
+        env:
+          # Adres van de API in Azure; leeg = zelfde origin.
+          VITE_API_BASE: ${{ vars.SLINGBAG_API_BASE }}
+        run: npm run build
+
+  infra:
+    name: Bicep controleren
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Bicep bouwen en linten (niet uitrollen)
+        run: |
+          az bicep install
+          az bicep build --file infra/main.bicep --stdout > /dev/null
+          az bicep lint --file infra/main.bicep
+
+  rooktest:
+    name: Rooktest (handmatig)
+    if: github.event_name == 'workflow_dispatch' && inputs.rooktest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cloud/api/go.mod
+          cache-dependency-path: cloud/api/go.sum
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install flask waitress websockets cryptography
+      - name: Rooktest (wegwerp-PostgreSQL, API, nep-OpenRouter, gesimuleerde slingbag)
+        run: |
+          export PATH="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1):$PATH"
+          PYTHON=python cloud/e2e/rooktest.sh

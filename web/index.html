@@ -51,8 +51,29 @@
       </div>
 
       <div class="card">
+        <h2>Tijdens de sessie</h2>
+        <label>Gebruiker
+          <select id="live-profiel" aria-label="Gebruikersprofiel"></select>
+        </label>
+        <div class="subhead">Volume</div>
+        <div class="volume-row">
+          <button id="volume-min" aria-label="Zachter">− Zachter</button>
+          <output id="live-volume">—</output>
+          <button id="volume-plus" aria-label="Harder">+ Harder</button>
+        </div>
+        <p class="muted small">Werkt meteen, ook midden in een sessie, en wordt bewaard. Laat de laatste zin opnieuw horen met geel bij de testknoppen.</p>
+        <div class="subhead">Ik heb geholpen</div>
+        <div class="help-marks">
+          <button data-hulp="aanwijzing">Iets gezegd</button>
+          <button data-hulp="voorgedaan">Voorgedaan</button>
+          <button data-hulp="overgenomen">Overgenomen</button>
+        </div>
+        <p class="muted small">Komt in het logboek bij de huidige stap, zodat je achteraf ziet wat de slingbag deed en wat een begeleider deed.</p>
+      </div>
+
+      <div class="card">
         <h2>Testknoppen</h2>
-        <p class="muted">Werken hetzelfde als de knoppen op de slingbag.</p>
+        <p class="muted">Werken hetzelfde als de knoppen op de slingbag. Twee keer geel: herhalen met uitleg van de knoppen.</p>
         <div class="testpad">
           <button class="pad groen" data-knop="groen">Ja<br><small>volgende</small></button>
           <button class="pad geel" data-knop="geel">Later<br><small>herhaal</small></button>
@@ -149,6 +170,11 @@
         <label>Na zoveel seconden stilte is de gebruiker klaar met praten
           <input type="number" min="0.6" max="5" step="0.1" data-pad="hulpknop.spreekpauze_s">
         </label>
+        <p class="muted small">Een gebruikersprofiel (tab Instellingen) kan een eigen spreekpauze hebben; deze waarde geldt als het profiel er geen heeft.</p>
+        <label class="switch"><input type="checkbox" data-pad="hulpknop.opvulzinnen.actief"> Korte opvulzin als het antwoord even duurt ("Even nadenken.")</label>
+        <label>Opvulzin na zoveel seconden zonder antwoord
+          <input type="number" min="0.5" max="5" step="0.1" data-pad="hulpknop.opvulzinnen.na_s">
+        </label>
         <label>Gesprek stopt na zoveel seconden zonder antwoord (twee keer)
           <input type="number" min="4" max="60" data-pad="hulpknop.stilte_s">
         </label>
@@ -156,13 +182,21 @@
           <input type="number" min="2" max="60" data-pad="hulpknop.gesprek_max_min">
         </label>
         <label class="switch"><input type="checkbox" data-pad="hulpknop.geheugen_bijwerken"> Na een gesprek herinneringen bijwerken</label>
+        <label class="switch"><input type="checkbox" data-pad="hulpknop.samenvatting_maken"> Na een gesprek een korte samenvatting maken (zonder namen of gesprekstekst)</label>
+        <label>Geheugen en samenvatting pas vanaf zoveel beurten van de gebruiker
+          <input type="number" min="0" max="10" step="1" data-pad="hulpknop.geheugen_min_beurten">
+        </label>
         <label class="switch"><input type="checkbox" data-pad="hulpknop.gesprekken_bewaren"> Gesprekken tonen en bewaren (voor testen)</label>
         <label>Bewaartermijn gesprekken (dagen)
           <input type="number" min="1" max="90" data-pad="hulpknop.bewaartermijn_dagen">
         </label>
         <details>
           <summary class="muted small">Geavanceerd: modellen</summary>
-          <label>Gespreksmodel<input type="text" data-pad="hulpknop.model"></label>
+          <datalist id="modelkeuzes"></datalist>
+          <label>Gespreksmodel<input type="text" list="modelkeuzes" data-pad="hulpknop.model"></label>
+          <label>Model voor geheugen en samenvatting<input type="text" list="modelkeuzes" data-pad="hulpknop.geheugenmodel"></label>
+          <p id="model-notitie" class="muted small hidden"></p>
+          <label class="switch"><input type="checkbox" data-pad="hulpknop.cache_opwarmen"> Systeemprompt alvast klaarzetten tijdens de begroeting (sneller eerste antwoord)</label>
           <label>Nadenken vóór het antwoord
             <select data-pad="hulpknop.denkniveau">
               <option value="minimal">minimaal (snelst)</option><option value="low">laag (aanbevolen)</option>
@@ -174,6 +208,20 @@
           <label class="switch"><input type="checkbox" data-pad="hulpknop.alleen_zdr"> Alleen aanbieders zonder gegevensopslag (aanbevolen)</label>
         </details>
         <p class="muted small">Wat de gebruiker zegt gaat voor verwerking naar OpenRouter en de gekozen aanbieder, die het niet bewaren en er niet mee trainen. Herinneringen, hulpvragen en gesprekken staan alleen op de slingbag; opnames worden nergens bewaard.</p>
+      </div>
+
+      <div class="card">
+        <h2>Gespreksoverzichten</h2>
+        <p class="muted small">Per gesprek een korte samenvatting: onderwerp, afloop, spoed, beurten en hoe vaak iets niet werd verstaan. Zonder namen en zonder wat er letterlijk is gezegd. Staat op de slingbag; is de slingbag gekoppeld met de cloud, dan gaat alleen deze samenvatting mee.</p>
+        <div id="samenvattingen"><p class="muted">Nog geen gespreksoverzichten.</p></div>
+        <button id="samenvattingen-wissen" class="danger small">Alle overzichten wissen</button>
+      </div>
+
+      <div class="card">
+        <h2>Kosten en snelheid</h2>
+        <p class="muted small">Per dag het aantal AI-aanroepen, de kosten volgens OpenRouter en hoe snel het eerste antwoord klonk. Alleen getallen, geen gesprekstekst. Bij de stem geeft OpenRouter geen kosten door.</p>
+        <div id="kosten" class="table-wrap"><p class="muted">Nog geen aanroepen.</p></div>
+        <button id="kosten-wissen" class="danger small">Kostenoverzicht wissen</button>
       </div>
 
       <div id="gesprekken-kaart" class="card">
@@ -203,12 +251,31 @@
         <label>Volume <output id="volume-waarde"></output>
           <input id="volume" type="range" min="0" max="100" step="5">
         </label>
-        <label>Stem
+        <label>Taal van de slingbag (language)
+          <select id="taal">
+            <option value="nl">Nederlands</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+        <p class="muted small">Geldt voor alles wat de slingbag zegt, ook de hulpknop. De app zelf blijft Nederlands. In het Engels gebruikt een activiteit haar Engelse versie (tab Activiteiten).</p>
+        <label>Stem (Nederlands)
           <select id="stem"></select>
         </label>
         <button id="stem-test">Laat horen op de slingbag</button>
         <label class="switch"><input id="aandachtsgeluid" type="checkbox"> Zacht geluidje vóór een uitnodiging</label>
-        <label class="switch"><input id="knopuitleg" type="checkbox"> Knoppen uitleggen bij uitnodiging en eerste stap</label>
+        <label>Statuslampje
+          <select id="lampje">
+            <option value="normaal">Normaal (knippert bij een uitnodiging)</option>
+            <option value="discreet">Discreet (zwak, knippert niet)</option>
+            <option value="uit">Uit</option>
+          </select>
+        </label>
+      </div>
+      <div class="card">
+        <h2>Gebruikers</h2>
+        <p class="muted small">Stem per gebruiker het tempo en de hoeveelheid uitleg af. Kies op het tabblad Nu wie de slingbag gebruikt. Het logboek bewaart alleen de code van het profiel, geen naam; gebruik bij een test bijvoorbeeld "Deelnemer 1".</p>
+        <div id="profielen"></div>
+        <button id="nieuw-profiel" class="small">+ Gebruiker</button>
       </div>
       <div class="card">
         <h2>Speaker</h2>
@@ -228,7 +295,7 @@
       </div>
       <div class="card">
         <h2>Wachttijden</h2>
-        <label>Wachten op antwoord (seconden)<input id="t-antwoord" type="number" min="10" max="600"></label>
+        <p class="muted small">Wachten op antwoord stel je per gebruiker in (hierboven).</p>
         <label>Later vragen na (minuten)<input id="t-uitstel" type="number" min="1" max="240"></label>
         <label>Pauze stopt na (minuten)<input id="t-pauze" type="number" min="1" max="240"></label>
         <label>Sessie stopt zonder knopdruk na (minuten)<input id="t-sessie" type="number" min="5" max="480"></label>
@@ -238,6 +305,32 @@
         <p class="muted">Leeg laten = standaardzin. {activiteit} en {minuten} worden ingevuld.</p>
         <div id="teksten"></div>
       </details>
+      <div class="card" id="cloud-kaart">
+        <h2>Cloud</h2>
+        <p id="cloud-status" class="muted">Laden…</p>
+        <div id="cloud-gegevens" class="small"></div>
+        <div id="cloud-koppelen">
+          <label>Koppelcode uit de web-app van de zorgorganisatie
+            <input id="cloud-code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="11" placeholder="K7QM-4R9X">
+          </label>
+          <button id="cloud-koppel" class="primary wide">Koppelen</button>
+        </div>
+        <div class="row cloud-knoppen">
+          <button id="cloud-sync" class="small">Nu synchroniseren</button>
+          <button id="cloud-koppelmodus" class="small">Koppelmodus (10 min)</button>
+          <button id="cloud-ontkoppel" class="small danger">Ontkoppelen</button>
+        </div>
+        <p class="muted small">Gekoppeld haalt de slingbag zijn activiteiten, planning en profielen uit de cloud en stuurt het logboek en per hulpknopgesprek een korte samenvatting mee (zonder namen of gesprekstekst). De gesprekstekst gaat alleen mee als de zorgorganisatie dat voor deze cliënt heeft aangezet. Herinneringen blijven op de slingbag. Zonder internet werkt alles gewoon door en gaat het logboek later mee. Stem, speaker, eigen zinnen en de modelkeuzes blijven lokaal.</p>
+        <p class="muted small">Koppelmodus is nodig om te koppelen, te ontkoppelen of via Bluetooth of het netwerk "Slingbag" (pagina /koppelen) de wifi in te stellen. Zet hem aan op de slingbag zelf: geel en blauw samen 5 seconden vasthouden. Een nieuwe slingbag staat de eerste 10 minuten na de allereerste start vanzelf in koppelmodus. Opnieuw koppelen kan pas na ontkoppelen.</p>
+        <label class="switch"><input type="checkbox" data-pad="cloud.hulpknop_via_cloud"> Hulpknop via de AI-gateway van de cloud (standaard aan zodra de slingbag gekoppeld is; model en stem kiest de organisatie). Is de cloud onbereikbaar en staat er een eigen OpenRouter-sleutel op de slingbag, dan gaat de hulpknop rechtstreeks.</label>
+        <details>
+          <summary class="muted small">Ontwikkelen</summary>
+          <label class="switch"><input type="checkbox" data-pad="cloud.actief"> Synchroniseren met de cloud</label>
+          <label class="switch"><input type="checkbox" data-pad="cloud.bluetooth"> Doorgeven via de telefoon (Bluetooth)</label>
+          <label>Adres van de cloud-API (telt alleen als de slingbag met --cloud-ontwikkelen is gestart)<input type="url" data-pad="cloud.api_adres" placeholder="https://…" autocomplete="off"></label>
+          <p class="muted small">Vertrouwde cloudsleutels stel je niet in de app in. Voor een eigen ontwikkelomgeving start je de slingbag met <code>--cloud-ontwikkelsleutels &lt;pad&gt;</code>; dat bestand moet van root of van de dienst zijn en alleen voor de eigenaar leesbaar (<code>chmod 600</code>).</p>
+        </details>
+      </div>
       <div class="card">
         <h2>Slingbag</h2>
         <p class="muted">Zet de slingbag altijd zo uit voordat je de stroom loskoppelt. Op de slingbag zelf: groen en rood samen 5 seconden vasthouden.</p>

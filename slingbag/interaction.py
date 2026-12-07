@@ -3,6 +3,9 @@
 Vier knoppen krijgen per toestand een betekenis:
     groen = ja / volgende   geel = later / herhaal   blauw = hulp / pauze   rood = nee / stop
 In rust start blauw de hulpknop: een gesproken gesprek met de AI-assistent (assistent.py).
+Twee keer achter elkaar geel herhaalt de aanwijzing met een korte knopuitleg voor die toestand;
+in rust legt geel meteen uit wat de knoppen doen.
+Tempo, wachttijd en hoeveel uitleg de slingbag geeft, komen uit het actieve gebruikersprofiel.
 De controller wordt alleen vanuit de gebeurtenislus van de service aangeroepen;
 daardoor verwerkt hij altijd één gebeurtenis tegelijk.
 """
@@ -14,7 +17,9 @@ import time
 from datetime import datetime, timedelta
 from typing import Callable
 
+from .config import active_profile
 from .speech import SpeechUnavailable
+from . import taal
 from .texts import render
 
 RUST = "rust"
@@ -31,6 +36,15 @@ LIGHT_FOR_STATE = {
     BEGELEIDING: "aan", PAUZE: "pulseren", AFRONDEN: "aan", HULPGESPREK: "aan",
 }
 PRESS_LOCKOUT_S = 0.3  # één druk = één keuze, ook bij snel herhaald drukken
+EXPLAIN_KEYS = {
+    KEUZE: "knoppen_keuze", ZELFSTANDIG: "knoppen_zelfstandig", BEGELEIDING: "knoppen_stap",
+    PAUZE: "knoppen_pauze", AFRONDEN: "knoppen_afronden",
+}
+HELP_KINDS = {  # hulp van een begeleider, vastgelegd vanuit de app
+    "aanwijzing": "zei wat er moest gebeuren",
+    "voorgedaan": "deed het voor of wees het aan",
+    "overgenomen": "voerde de handeling zelf uit",
+}
 
 
 class SystemClock:
@@ -41,18 +55,30 @@ class SystemClock:
         return time.monotonic()
 
 
-def session_items(config: dict, activity: dict) -> list:
+def step_item(step: dict, profile: dict) -> dict:
+    """De stap zoals die wordt uitgesproken: de korte versie als het profiel dat vraagt en die is ingevuld."""
+    short = (step.get("kort") or "").strip() if isinstance(step.get("kort"), str) else ""
+    if profile.get("korte_stappen") and short:
+        return {"tekst": short, "opname": None}
+    return step
+
+
+def session_items(config: dict, activity: dict, profile: dict | None = None) -> list:
     """Alle teksten en opnames die een sessie van deze activiteit kan uitspreken."""
     texts = config.get("teksten", {})
+    lang = taal.taal(config)
+    profile = profile or active_profile(config)
+    activity = taal.activiteit(activity, lang)
     name = activity["naam"]
     minutes = config["tijden"]["uitstel_min"]
-    items = [activity["uitnodiging"], *activity["stappen"],
-             activity.get("afsluiting") or render(texts, "afgerond")]
+    items = [activity["uitnodiging"], *(step_item(s, profile) for s in activity["stappen"]),
+             activity.get("afsluiting") or render(texts, "afgerond", lang)]
     for key in ("knoppen_uitnodiging", "keuze_hulp", "zelfstandig", "knoppen_stap", "pauze",
-                "hervat", "laatste_stap", "weigering", "stop", "afgerond"):
-        items.append(render(texts, key))
-    items.append(render(texts, "afronden_vraag", activiteit=name))
-    items.append(render(texts, "uitstel", minuten=minutes))
+                "hervat", "laatste_stap", "weigering", "stop", "afgerond", "knoppen_rust",
+                "knoppen_rust_hulp", *EXPLAIN_KEYS.values()):
+        items.append(render(texts, key, lang))
+    items.append(render(texts, "afronden_vraag", lang, activiteit=name))
+    items.append(render(texts, "uitstel", lang, minuten=minutes))
     return [i for i in items if i and (isinstance(i, str) or i.get("tekst") or i.get("opname"))]
 
 
@@ -82,6 +108,7 @@ class InteractionController:
         self._deadline: tuple[float, Callable[[], None]] | None = None
         self._last_press = -1.0
         self._explained_steps = False
+        self._yellow_presses = 0  # aantal keer geel achter elkaar: de tweede keer volgt knopuitleg
         self.assistant = None  # HelpAssistant, gezet door de service
         self._update_light()
 
@@ -91,8 +118,12 @@ class InteractionController:
     def config(self) -> dict:
         return self.config_store.get()
 
+    @property
+    def profile(self) -> dict:
+        return active_profile(self.config)
+
     def _text(self, key: str, **values) -> str:
-        return render(self.config.get("teksten", {}), key, **values)
+        return render(self.config.get("teksten", {}), key, taal.taal(self.config), **values)
 
     def _log(self, event: str, detail: str = "") -> None:
         self.logbook.write(
@@ -117,10 +148,11 @@ class InteractionController:
              on_timeout: Callable[[], None] | None = None, chime: bool = False) -> None:
         """Speelt teksten/opnames af; de wachttijd gaat pas in als de spraak klaar is."""
         config = self.config
+        speed = active_profile(config).get("spreeksnelheid", 1.0)
         paths = [self.speech.chime_path] if chime and config.get("aandachtsgeluid") else []
         for item in items:
             try:
-                paths.append(self.speech.resolve(item, config["stem"]))
+                paths.append(self.speech.resolve(item, taal.stem(config), speed=speed))
             except SpeechUnavailable as exc:
                 self._log("fout", str(exc))
         self._token = object()
@@ -140,6 +172,24 @@ class InteractionController:
         self.activity = None
         self.session = ""
         self.step = 0
+        self._yellow_presses = 0
+
+    def note(self, event: str, detail: str = "") -> None:
+        """Legt een gebeurtenis van buitenaf vast bij de huidige sessie en stap (bijvoorbeeld uit de app)."""
+        self._log(event, detail)
+
+    def caretaker_helped(self, kind: str) -> tuple[bool, str]:
+        """De begeleider markeert in de app dat hij of zij heeft geholpen, zodat dat in het logboek staat."""
+        if kind not in HELP_KINDS:
+            return False, "Onbekende soort hulp."
+        self._log("hulp_begeleider", f"{kind}: {HELP_KINDS[kind]}")
+        if self.state in (BEGELEIDING, PAUZE):
+            where = f" bij stap {self.step + 1}"
+        elif self.state == RUST:
+            where = " (er loopt geen sessie)"
+        else:
+            where = ""
+        return True, f"Vastgelegd{where}."
 
     # --- invoer van buitenaf ----------------------------------------------------
 
@@ -168,7 +218,7 @@ class InteractionController:
             self.logbook.write(self.clock.now(), self.session, "uitnodiging_overgeslagen", self.state,
                                activity_id, "", f"bron: {source}; sessie actief")
             return False, "Er loopt al een sessie."
-        activity = self.config_store.activity(activity_id)
+        activity = taal.activiteit(self.config_store.activity(activity_id), taal.taal(self.config))
         if activity is None:
             return False, "Deze activiteit bestaat niet."
         problem = self._preflight(activity)
@@ -185,18 +235,33 @@ class InteractionController:
         self.source = source
         self.step = 0
         self._explained_steps = False
+        self._yellow_presses = 0
         self._set_state(UITNODIGING)
-        self._log("uitnodiging", f"bron: {source}")
+        self._log("uitnodiging", f"bron: {source}; {self._session_context()}")
         if speak:
             self._speak_invitation(chime=True)
         return True, "Uitnodiging gestart."
 
+    def _session_context(self) -> str:
+        """Profiel en geluid bij de start, zodat je achteraf ziet onder welke instellingen een sessie liep."""
+        profile = self.profile
+        parts = [f"profiel: {profile.get('id')}", f"tempo {profile.get('spreeksnelheid', 1.0)}x"]
+        volume = getattr(self.audio, "volume", None)
+        if volume is not None:
+            parts.append(f"volume {volume}")
+        output = getattr(self.audio, "output", None)
+        if output:
+            parts.append(f"geluid via {'bluetooth' if output == 'bluetooth' else '3,5mm'}")
+        return "; ".join(parts)
+
     def _preflight(self, activity: dict) -> str | None:
         """Controleert vóór de start of alle benodigde audio er is (FR-09, TR-10)."""
-        voice = self.config["stem"]
-        for item in session_items(self.config, activity):
+        config = self.config
+        voice = taal.stem(config)
+        profile = active_profile(config)
+        for item in session_items(config, activity, profile):
             try:
-                self.speech.resolve(item, voice)
+                self.speech.resolve(item, voice, speed=profile.get("spreeksnelheid", 1.0))
             except (SpeechUnavailable, OSError) as exc:
                 return str(exc)
         return None
@@ -227,6 +292,7 @@ class InteractionController:
         if now - self._last_press < PRESS_LOCKOUT_S:
             return
         self._last_press = now
+        self._yellow_presses = self._yellow_presses + 1 if button == "geel" else 0
         handler = getattr(self, f"_press_{self.state}", None)
         if handler:
             handler(button)
@@ -234,11 +300,23 @@ class InteractionController:
     # --- per toestand -----------------------------------------------------------
 
     def _answer_wait(self) -> float:
-        return self.config["tijden"]["antwoord_wachttijd_s"]
+        return self.profile.get("antwoord_wachttijd_s", 60)
+
+    def _explain_requested(self) -> bool:
+        """Twee keer (of vaker) achter elkaar geel: de gebruiker is de betekenis van de knoppen kwijt."""
+        return self._yellow_presses >= 2
+
+    def _repeat(self, items: list) -> list:
+        """Herhaling; bij een tweede keer geel met de knopuitleg voor deze toestand erbij."""
+        if self._explain_requested():
+            self._log("herhaal", "met knopuitleg")
+            return [*items, self._text(EXPLAIN_KEYS[self.state])]
+        self._log("herhaal")
+        return items
 
     def _speak_invitation(self, chime: bool = False) -> None:
         items = [self.activity["uitnodiging"]]
-        if self.config.get("knopuitleg"):
+        if self.profile.get("knopuitleg", True):
             items.append(self._text("knoppen_uitnodiging"))
         self._say(items, self._answer_wait(), self._invitation_timeout, chime=chime)
 
@@ -253,6 +331,13 @@ class InteractionController:
                 self.invite(activity_id, "gebruiker")
         elif button == "blauw":
             self.start_help("knop")
+        elif button == "geel":
+            # In rust deed geel niets; nu legt geel uit wat de knoppen in rust doen.
+            items = [self._text("knoppen_rust")]
+            if self.assistant is not None and self.assistant.enabled():
+                items.append(self._text("knoppen_rust_hulp"))
+            self._log("knopuitleg", "in rust")
+            self._say(items)
         elif button == "rood":
             self.audio.stop()
 
@@ -337,8 +422,7 @@ class InteractionController:
             self._log("keuze", "hulp")
             self._go_to_step(0)
         elif button == "geel":
-            self._log("herhaal")
-            self._say([self._text("keuze_hulp")], self._answer_wait(), self._start_independent)
+            self._say(self._repeat([self._text("keuze_hulp")]), self._answer_wait(), self._start_independent)
         elif button == "rood":
             self.stop("rood")
 
@@ -349,19 +433,20 @@ class InteractionController:
         elif button == "groen":
             self._ask_finished(ZELFSTANDIG, [])
         elif button == "geel":
-            self._log("herhaal")
-            self._start_independent()
+            self._say(self._repeat([self._text("zelfstandig")]),
+                      self._minutes("sessie_max_min"), self._session_timeout)
         elif button == "rood":
             self.stop("rood")
 
-    def _go_to_step(self, index: int, prefix: list | None = None, chime: bool = False) -> None:
+    def _go_to_step(self, index: int, prefix: list | None = None, chime: bool = False,
+                    explain: bool = False) -> None:
         """Speelt één stap; de volgende stap komt pas na een bewuste keuze (FR-04)."""
         self.step = index
         self._set_state(BEGELEIDING)
         self._log("stap")
         items = list(prefix or [])
-        items.append(self.activity["stappen"][index])
-        if self.config.get("knopuitleg") and not self._explained_steps:
+        items.append(step_item(self.activity["stappen"][index], self.profile))
+        if explain or (self.profile.get("knopuitleg", True) and not self._explained_steps):
             items.append(self._text("knoppen_stap"))
             self._explained_steps = True
         self._say(items, self._minutes("sessie_max_min"), self._session_timeout, chime=chime)
@@ -374,8 +459,9 @@ class InteractionController:
                 self._ask_finished(BEGELEIDING, [self._text("laatste_stap")])
         elif button == "geel":
             # Herhalen gaat niet door naar de volgende stap (FR-05).
-            self._log("herhaal")
-            self._go_to_step(self.step)
+            explain = self._explain_requested()
+            self._log("herhaal", "met knopuitleg" if explain else "")
+            self._go_to_step(self.step, explain=explain)
         elif button == "blauw":
             self._log("pauze")
             self.paused_from = BEGELEIDING
@@ -390,7 +476,7 @@ class InteractionController:
             self._log("hervat")
             self._go_to_step(self.step, prefix=[self._text("hervat")])
         elif button == "geel":
-            self._say([self._text("pauze")], self._minutes("pauze_max_min"), self._pause_timeout)
+            self._say(self._repeat([self._text("pauze")]), self._minutes("pauze_max_min"), self._pause_timeout)
         elif button == "rood":
             self.stop("rood")
 
@@ -417,8 +503,7 @@ class InteractionController:
             self._say([closing])
             self._end("afgerond")
         elif button == "geel":
-            self._log("herhaal")
-            self._say([self._text("afronden_vraag", activiteit=self.activity["naam"])],
+            self._say(self._repeat([self._text("afronden_vraag", activiteit=self.activity["naam"])]),
                       self._answer_wait(), self._back_from_finish)
         elif button == "blauw":
             # Nog niet klaar: hulp bij de huidige stap, of vanaf stap 1 na zelfstandig werken.
@@ -440,5 +525,6 @@ class InteractionController:
             "uitstel_tot": self.postponed[1].isoformat(timespec="minutes") if self.postponed else None,
             "fout": self.error,
             "lamp": getattr(self.panel, "light", None),
+            "profiel": self.profile.get("id"),
             "hulp": self.assistant.snapshot() if self.assistant else None,
         }

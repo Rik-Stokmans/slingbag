@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""Nep-Piper voor de rooktest: schrijft een korte stille WAV in plaats van echte spraak.
+
+Zelfde aanroep als Piper (``--model``, ``--output_file``, optioneel ``--length_scale``; tekst op
+stdin), zodat de gesimuleerde slingbag zonder stemmodel en zonder geluid zijn gewone flow doorloopt.
+"""
+import argparse
+import sys
+import wave
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--model", required=True)
+parser.add_argument("--output_file", required=True)
+parser.add_argument("--length_scale", default="1")
+args, _ = parser.parse_known_args()
+sys.stdin.read()
+with wave.open(args.output_file, "wb") as out:
+    out.setnchannels(1)
+    out.setsampwidth(2)
+    out.setframerate(22050)
+    out.writeframes(b"\x00\x00" * 2205)  # 0,1 s stilte

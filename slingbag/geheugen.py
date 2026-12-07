@@ -9,6 +9,9 @@ bewaard. De begeleider kan alles inzien, aanpassen en wissen via de app.
   afhandelt (maximaal 100).
 * Gesprekken: de volledige tekst, alleen als de begeleider dat aanzet, en automatisch gewist na
   de ingestelde bewaartermijn. Geluid wordt nooit bewaard.
+* Samenvattingen: per gesprek een vaste, korte samenvatting (categorie, uitkomst, spoed, beurten,
+  niet verstaan en één zin zonder namen). Nooit de gesprekstekst. Bedoeld om later, met
+  toestemming, naar het zorgplatform te sturen; ``gesynchroniseerd`` houdt dat bij (maximaal 500).
 """
 
 from __future__ import annotations
@@ -21,10 +24,16 @@ import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .cloud.protocol import SUMMARY_CATEGORIES
+
 SOORTEN = ("persoon", "voorkeur", "routine", "gezondheid", "afspraak", "overig")
 MAX_HERINNERINGEN = 150
 MAX_TEKST = 300
 MAX_HULPVRAGEN = 100
+MAX_SAMENVATTINGEN = 500
+# Categorieën van een hulpvraag: die uit het protocol (docs/protocol.md 6.4), net als prompts.CATEGORIEEN.
+HULPVRAAG_CATEGORIEEN = SUMMARY_CATEGORIES
+SAMENVATTING_VELDEN = ("categorie", "uitkomst", "spoed", "beurten", "niet_verstaan", "korte_samenvatting")
 
 
 def _atomic_write(path: Path, data) -> None:
@@ -58,6 +67,7 @@ class MemoryStore:
         self.memories_path = self.dir / "herinneringen.json"
         self.requests_path = self.dir / "hulpvragen.json"
         self.conversations_dir = self.dir / "gesprekken"
+        self.summaries_path = self.dir / "samenvattingen.json"
 
     # --- herinneringen ---------------------------------------------------------
 
@@ -135,11 +145,13 @@ class MemoryStore:
         with self._lock:
             return _read(self.requests_path, [])
 
-    def add_help_request(self, reason: str, urgent: bool, available: bool) -> dict:
+    def add_help_request(self, reason: str, urgent: bool, available: bool, category: str = "begeleider") -> dict:
+        """Bewaart een hulpvraag. ``categorie`` is een waarde uit het protocol (6.4), anders "begeleider"."""
         with self._lock:
             items = _read(self.requests_path, [])
             item = {"id": secrets.token_hex(4), "tijdstip": _now(self.clock),
                     "reden": " ".join(str(reason or "").split())[:MAX_TEKST] or "Hulp gevraagd",
+                    "categorie": category if category in HULPVRAAG_CATEGORIEEN else "begeleider",
                     "spoed": bool(urgent), "begeleider_bereikbaar": bool(available),
                     "status": "open", "reactie": None, "reactie_tijd": None}
             items.append(item)
@@ -163,6 +175,41 @@ class MemoryStore:
 
     def open_requests(self) -> list[dict]:
         return [r for r in self.help_requests() if r["status"] != "afgehandeld"]
+
+    # --- samenvattingen ------------------------------------------------------------
+
+    def add_summary(self, summary: dict, started: datetime, duration_s: float, ended_by: str,
+                    source: str) -> dict:
+        """Bewaart één samenvatting. Alleen de vaste velden; ``bron`` is 'ai' of 'pi' (zonder AI-aanroep)."""
+        item = {"id": secrets.token_hex(4), "begin": started.isoformat(timespec="seconds"),
+                "duur_s": int(duration_s), "einde": str(ended_by)[:40], "bron": source,
+                "gesynchroniseerd": False}
+        item.update({key: summary.get(key) for key in SAMENVATTING_VELDEN})
+        with self._lock:
+            items = _read(self.summaries_path, [])
+            items.append(item)
+            _atomic_write(self.summaries_path, items[-MAX_SAMENVATTINGEN:])
+        return item
+
+    def summaries(self) -> list[dict]:
+        with self._lock:
+            return _read(self.summaries_path, [])
+
+    def mark_synced(self, ids: list[str]) -> int:
+        """Voor de latere koppeling met het zorgplatform: markeert samenvattingen als verstuurd."""
+        wanted, count = set(ids), 0
+        with self._lock:
+            items = _read(self.summaries_path, [])
+            for item in items:
+                if item["id"] in wanted and not item["gesynchroniseerd"]:
+                    item["gesynchroniseerd"] = True
+                    count += 1
+            _atomic_write(self.summaries_path, items)
+        return count
+
+    def clear_summaries(self) -> None:
+        with self._lock:
+            _atomic_write(self.summaries_path, [])
 
     # --- gesprekken (optioneel) ----------------------------------------------------
 

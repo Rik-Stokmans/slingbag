@@ -92,6 +92,12 @@ input[type=range] { width: 100%; }
 .lamp.knipperen { animation: blink 1.2s steps(1) infinite; }
 .lamp.pulseren { animation: pulse 3s ease-in-out infinite; }
 .lamp.fout { background: var(--rood); animation: blink 0.2s steps(1) infinite; }
+.lamp.gedimd { background: #f5d76e; opacity: 0.35; }
+.volume-row { display: flex; gap: 10px; align-items: center; }
+.volume-row output { flex: 1; text-align: center; font-size: 1.3rem; font-weight: 600; }
+.volume-row button { min-width: 88px; }
+.help-marks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.help-marks button { padding: 10px 4px; font-size: 0.9rem; }
 @keyframes blink { 50% { background: #f5d76e; box-shadow: 0 0 12px #f5d76e; } }
 @keyframes pulse { 50% { background: #f5d76e; } }
 .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 12px 0 0; }

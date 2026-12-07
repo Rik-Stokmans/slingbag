@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import signal
 import sys
 from pathlib import Path
@@ -14,7 +15,7 @@ from .service import SlingbagService
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def main() -> None:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Slingbag-activiteitenhulp")
     parser.add_argument("--data", type=Path, default=Path.home() / "slingbag-data",
                         help="map voor instellingen, opnames, spraak en logboek")
@@ -27,11 +28,25 @@ def main() -> None:
                         help="ALSA-apparaat voor de hulpknop, 'auto' (eerste opname-ingang) of 'geen'")
     parser.add_argument("--simulatie", action="store_true",
                         help="zonder GPIO: knoppen via het testpaneel in de app")
-    args = parser.parse_args()
+    parser.add_argument("--cloud-ontwikkelen", action="store_true",
+                        default=os.environ.get("SLINGBAG_CLOUD_ONTWIKKELEN") == "1",
+                        help="ook koppelen met het cloudadres uit de instellingen (alleen voor een eigen "
+                             "ontwikkelomgeving; de lokale app kan dit niet aanzetten)")
+    parser.add_argument("--cloud-ontwikkelsleutels", type=Path, default=None, metavar="PAD",
+                        help="extra vertrouwde cloudsleutels (en API-adressen) uit dit JSON-bestand, alleen voor "
+                             "een eigen ontwikkelomgeving. Het bestand moet van root of van de dienst zijn en "
+                             "chmod 600 hebben; anders wordt het genegeerd. Er is bewust geen omgevingsvariabele "
+                             "of instelling voor.")
+    return parser.parse_args(argv)
 
+
+def main() -> None:
+    args = parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     service = SlingbagService(args.data, args.stemmen, args.piper, simulate=args.simulatie,
-                              audio_device=args.audio_apparaat, microphone=args.microfoon)
+                              audio_device=args.audio_apparaat, microphone=args.microfoon,
+                              cloud_options={"developer": args.cloud_ontwikkelen,
+                                             "developer_keys": args.cloud_ontwikkelsleutels})
     service.start()
     signal.signal(signal.SIGTERM, lambda *_: (service.close(), sys.exit(0)))
 

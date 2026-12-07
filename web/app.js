@@ -90,6 +90,7 @@ function showTab(name) {
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === `tab-${name}`));
   if (name === "logboek") loadLog();
   if (name === "hulp") loadHelp();
+  if (name === "instellingen") loadCloud();
   window.scrollTo(0, 0);
 }
 $$(".tabs button").forEach((btn) => btn.addEventListener("click", () => showTab(btn.dataset.tab)));
@@ -161,13 +162,15 @@ async function preview(item, extra = {}) {
 
 // --- tekst + opname bewerken -----------------------------------------------------------
 
-function itemEditor(item, placeholder) {
+const ENGLISH_VOICE = () => config.stem_en || "en_US-lessac-medium";
+
+function itemEditor(item, placeholder, extra = {}) {
   const node = $("#tpl-item").content.firstElementChild.cloneNode(true);
   const area = $("textarea", node);
   area.value = item.tekst || "";
   area.placeholder = placeholder;
   area.addEventListener("input", () => { item.tekst = area.value; markDirty(); });
-  $(".play", node).addEventListener("click", () => preview(item));
+  $(".play", node).addEventListener("click", () => preview(item, extra));
   const rec = $(".rec", node);
   const showRec = () => {
     rec.classList.toggle("hidden", !item.opname);
@@ -202,6 +205,14 @@ function renderActivities() {
     const steps = h("div", { class: "steps" });
     act.stappen.forEach((step, si) => {
       const editor = itemEditor(step, "Bijvoorbeeld: Pak je favoriete kopje.");
+      // Korte versie: dezelfde stap met minder woorden, voor gebruikers met "korte stappen" in hun profiel.
+      const short = h("input", { type: "text", maxlength: 200, value: step.kort || "",
+        placeholder: "Korte versie (optioneel), bijvoorbeeld: Kopje pakken.", "aria-label": "Korte versie van de stap" });
+      short.addEventListener("input", () => {
+        if (short.value.trim()) step.kort = short.value; else delete step.kort;
+        markDirty();
+      });
+      editor.insertBefore(short, $(".item-tools", editor));
       $(".item-tools", editor).append(
         h("button", { class: "small", title: "Omhoog", disabled: si === 0, onclick: () => { swap(act.stappen, si, si - 1); } }, "↑"),
         h("button", { class: "small", title: "Omlaag", disabled: si === act.stappen.length - 1, onclick: () => { swap(act.stappen, si, si + 1); } }, "↓"),
@@ -220,6 +231,7 @@ function renderActivities() {
       h("button", { class: "small", onclick: () => { act.stappen.push({ tekst: "", opname: null }); changed(); } }, "+ Stap"),
       h("div", { class: "subhead" }, "Afsluiting"),
       itemEditor(act.afsluiting, defaultTexts.afgerond || "Goed gedaan!"),
+      englishEditor(act),
       h("button", {
         class: "danger wide", disabled: config.activiteiten.length === 1,
         onclick: () => {
@@ -230,6 +242,36 @@ function renderActivities() {
         },
       }, "Activiteit verwijderen")));
   });
+}
+
+// Engelse versie: wordt pas aan de activiteit toegevoegd zodra er iets is ingevuld.
+function englishEditor(act) {
+  const en = act.en || {};
+  en.naam ??= "";
+  en.uitnodiging ??= { tekst: "", opname: null };
+  en.afsluiting ??= { tekst: "", opname: null };
+  en.stappen ??= [];
+  act.stappen.forEach((_, i) => { en.stappen[i] ??= { tekst: "", opname: null }; });
+  const voice = { stem: ENGLISH_VOICE() };
+  const attach = () => { act.en = en; markDirty(); };
+  const name = h("input", { type: "text", value: en.naam, placeholder: "Name, e.g. making coffee", "aria-label": "Engelse naam" });
+  name.addEventListener("input", () => { en.naam = name.value; });
+  const steps = h("div", { class: "steps" });
+  act.stappen.forEach((step, i) => steps.append(h("div", { class: "step" },
+    itemEditor(en.stappen[i], step.tekst ? `English for: ${step.tekst}` : `Step ${i + 1}`, voice))));
+  const box = h("details", { class: "english" },
+    h("summary", { class: "subhead" }, `Engelse versie (English)${act.en?.naam ? `: ${act.en.naam}` : ""}`),
+    h("p", { class: "muted small" }, "Wordt gebruikt als de taal op English staat. Lege velden vallen terug op het Nederlands."),
+    name,
+    h("div", { class: "subhead" }, "Invitation"),
+    itemEditor(en.uitnodiging, act.uitnodiging.tekst ? `English for: ${act.uitnodiging.tekst}` : "Invitation", voice),
+    h("div", { class: "subhead" }, "Steps"),
+    steps,
+    h("div", { class: "subhead" }, "Closing"),
+    itemEditor(en.afsluiting, "Well done!", voice));
+  box.addEventListener("input", attach);
+  box.addEventListener("change", attach);
+  return box;
 }
 
 function swap(list, a, b) { [list[a], list[b]] = [list[b], list[a]]; changed(); }
@@ -283,15 +325,116 @@ $("#nieuw-moment").addEventListener("click", () => {
 
 // --- instellingen ---------------------------------------------------------------------------
 
-const TIMES = { "t-antwoord": "antwoord_wachttijd_s", "t-uitstel": "uitstel_min", "t-pauze": "pauze_max_min", "t-sessie": "sessie_max_min" };
+const TIMES = { "t-uitstel": "uitstel_min", "t-pauze": "pauze_max_min", "t-sessie": "sessie_max_min" };
+
+// --- gebruikersprofielen: tempo, wachttijd en uitleg per gebruiker ---
+
+function renderProfiles() {
+  $("#profielen").replaceChildren(...config.profielen.map((p, pi) => {
+    const name = h("input", { type: "text", value: p.naam, maxlength: 40, "aria-label": "Naam profiel" });
+    name.addEventListener("input", () => { p.naam = name.value; markDirty(); });
+    const speedOut = h("output", {}, `${p.spreeksnelheid}×`);
+    const speed = h("input", { type: "range", min: 0.7, max: 1.3, step: 0.05, value: p.spreeksnelheid });
+    speed.addEventListener("input", () => {
+      p.spreeksnelheid = Math.round(parseFloat(speed.value) * 100) / 100;
+      speedOut.textContent = `${p.spreeksnelheid}×`;
+      markDirty();
+    });
+    const wait = h("input", { type: "number", min: 10, max: 600, value: p.antwoord_wachttijd_s });
+    wait.addEventListener("input", () => { p.antwoord_wachttijd_s = parseInt(wait.value, 10) || 0; markDirty(); });
+    // Leeg = de spreekpauze van de hulpknop gebruiken.
+    const pause = h("input", {
+      type: "number", min: 0.6, max: 5, step: 0.1, value: p.spreekpauze_s ?? "",
+      placeholder: `zelfde als hulpknop (${config.hulpknop.spreekpauze_s} s)`,
+    });
+    pause.addEventListener("input", () => {
+      const value = parseFloat(pause.value);
+      p.spreekpauze_s = Number.isFinite(value) ? value : null;
+      markDirty();
+    });
+    const toggle = (key, label) => {
+      const box = h("input", { type: "checkbox", checked: p[key] });
+      box.addEventListener("change", () => { p[key] = box.checked; markDirty(); });
+      return h("label", { class: "switch" }, box, label);
+    };
+    const sample = config.activiteiten[0]?.stappen[0];
+    return h("div", { class: "card" },
+      h("div", { class: "activity-head" }, name),
+      h("label", {}, "Spreeksnelheid van de stappen ", speedOut, speed),
+      h("button", { class: "small", onclick: () => preview(
+        { tekst: (p.korte_stappen && sample?.kort) || sample?.tekst || "Pak je favoriete kopje." },
+        { snelheid: p.spreeksnelheid }) }, "Laat horen op de slingbag"),
+      h("label", {}, "Wachten op antwoord (seconden)", wait),
+      h("label", {}, "Hulpknop: na zoveel seconden stilte klaar met praten", pause),
+      toggle("knopuitleg", "Knoppen uitleggen bij uitnodiging en eerste stap"),
+      toggle("korte_stappen", "Korte versie van de stappen gebruiken (als die is ingevuld)"),
+      h("button", {
+        class: "small danger", disabled: config.profielen.length === 1,
+        onclick: () => {
+          if (!confirm(`Gebruiker "${p.naam}" verwijderen?`)) return;
+          config.profielen.splice(pi, 1);
+          if (config.profiel === p.id) config.profiel = config.profielen[0].id;
+          renderProfiles();
+          markDirty();
+        },
+      }, "Verwijder gebruiker"));
+  }));
+}
+
+$("#nieuw-profiel").addEventListener("click", () => {
+  const n = Math.max(1, ...config.profielen.map((p) => parseInt(p.id.replace(/^p/, ""), 10) || 1)) + 1;
+  config.profielen.push({ id: `p${n}`, naam: `Gebruiker ${n}`, spreeksnelheid: 1, antwoord_wachttijd_s: 60, knopuitleg: true, korte_stappen: false, spreekpauze_s: null });
+  renderProfiles();
+  markDirty();
+});
+
+// --- tijdens de sessie: gebruiker kiezen, volume en hulp van de begeleider ---
+
+function renderLive() {
+  const sel = $("#live-profiel");
+  // Alleen opgeslagen profielen: de slingbag kent nieuwe profielen pas na Opslaan.
+  sel.replaceChildren(...savedConfig.profielen.map((p) => h("option", { value: p.id, selected: p.id === savedConfig.profiel }, p.naam)));
+  $("#live-volume").textContent = `${savedConfig.volume}%`;
+}
+
+$("#live-profiel").addEventListener("change", async (e) => {
+  try {
+    await api("/api/acties/profiel", { method: "POST", json: { profiel: e.target.value } });
+    savedConfig.profiel = config.profiel = e.target.value;
+    markDirty();
+    toast("Gebruiker gewisseld. Spraak wordt voorbereid.");
+  } catch (err) { toast(err.message, true); renderLive(); }
+});
+
+async function stepVolume(delta) {
+  try {
+    const res = await api("/api/acties/volume", { method: "POST", json: { stap: delta } });
+    savedConfig.volume = config.volume = res.volume;
+    $("#live-volume").textContent = `${res.volume}%`;
+    $("#volume").value = res.volume;
+    $("#volume-waarde").textContent = `${res.volume}%`;
+    markDirty();
+  } catch (err) { toast(err.message, true); }
+}
+$("#volume-min").addEventListener("click", () => stepVolume(-10));
+$("#volume-plus").addEventListener("click", () => stepVolume(10));
+
+$$("[data-hulp]").forEach((b) => b.addEventListener("click", async () => {
+  try {
+    const res = await api("/api/acties/begeleiderhulp", { method: "POST", json: { soort: b.dataset.hulp } });
+    toast(res.melding);
+  } catch (err) { toast(err.message, true); }
+}));
 
 function renderSettings(voices) {
   $("#volume").value = config.volume;
   $("#volume-waarde").textContent = `${config.volume}%`;
-  $("#stem").replaceChildren(...voices.map((v) => h("option", { value: v, selected: v === config.stem },
+  $("#taal").value = config.taal || "nl";
+  $("#stem").replaceChildren(...voices.filter((v) => !v.startsWith("en_") || v === config.stem).map((v) => h("option", { value: v, selected: v === config.stem },
     v.replace(/^nl_NL-/, "").replace(/-medium$/, ""))));
   $("#aandachtsgeluid").checked = config.aandachtsgeluid;
-  $("#knopuitleg").checked = config.knopuitleg;
+  $("#lampje").value = config.lampje || "normaal";
+  renderProfiles();
   for (const [id, key] of Object.entries(TIMES)) $(`#${id}`).value = config.tijden[key];
   $("#teksten").replaceChildren(...Object.entries(defaultTexts).map(([key, text]) => {
     const area = h("textarea", { rows: 2, placeholder: text });
@@ -395,13 +538,16 @@ async function pairSpeaker(device, button) {
 
 $("#volume").addEventListener("input", (e) => { config.volume = +e.target.value; $("#volume-waarde").textContent = `${config.volume}%`; markDirty(); });
 $("#stem").addEventListener("change", (e) => { config.stem = e.target.value; markDirty(); });
+$("#taal").addEventListener("change", (e) => { config.taal = e.target.value; markDirty(); });
 $("#aandachtsgeluid").addEventListener("change", (e) => { config.aandachtsgeluid = e.target.checked; markDirty(); });
-$("#knopuitleg").addEventListener("change", (e) => { config.knopuitleg = e.target.checked; markDirty(); });
+$("#lampje").addEventListener("change", (e) => { config.lampje = e.target.value; markDirty(); });
 for (const [id, key] of Object.entries(TIMES)) {
   $(`#${id}`).addEventListener("input", (e) => { config.tijden[key] = parseInt(e.target.value, 10) || 0; markDirty(); });
 }
 $("#stem-test").addEventListener("click", () =>
-  preview({ tekst: "Hallo, ik ben de slingbag. Zo klink ik." }, { stem: config.stem, volume: config.volume }));
+  (config.taal === "en"
+    ? preview({ tekst: "Hello, I am the slingbag. This is how I sound." }, { stem: ENGLISH_VOICE(), volume: config.volume })
+    : preview({ tekst: "Hallo, ik ben de slingbag. Zo klink ik." }, { stem: config.stem, volume: config.volume })));
 $("#afsluiten").addEventListener("click", async () => {
   if (!confirm("Slingbag nu uitzetten? Wacht daarna 20 seconden voordat je de stroom loskoppelt.")) return;
   const res = await api("/api/systeem/afsluiten", { method: "POST" }).catch((e) => toast(e.message, true));
@@ -434,7 +580,7 @@ const PHASE_LIGHT = { verbinden: "aan", luisteren: "aan", denken: "pulseren", sp
 const SOORT_LABELS = {
   persoon: "persoon", voorkeur: "voorkeur", routine: "routine", gezondheid: "gezondheid", afspraak: "afspraak", overig: "overig",
 };
-let helpOptions = { online_stemmen: [], soorten: Object.keys(SOORT_LABELS) };
+let helpOptions = { online_stemmen: [], soorten: Object.keys(SOORT_LABELS), modellen: [] };
 let lastOpenCount = 0;
 let lastTranscript = "";
 
@@ -454,9 +600,19 @@ $$("[data-pad]").forEach((el) => {
     else if (el.type === "number" || el.type === "range") value = parseFloat(el.value) || 0;
     setPath(config, el.dataset.pad, value);
     if (el.dataset.pad.endsWith("spreeksnelheid")) $("#snelheid-waarde").textContent = `${value}×`;
+    if (el.dataset.pad.endsWith("model")) updateModelNote();
     markDirty();
   });
 });
+
+// Bij een model dat nog wordt geëvalueerd (zoals Claude Haiku 5.5) een korte toelichting tonen.
+function updateModelNote() {
+  const chosen = [config.hulpknop.model, config.hulpknop.geheugenmodel];
+  const notes = (helpOptions.modellen || []).filter((m) => m.notitie && chosen.includes(m.id))
+    .map((m) => `${m.naam}: ${m.notitie}`);
+  $("#model-notitie").textContent = notes.join(" ");
+  $("#model-notitie").classList.toggle("hidden", notes.length === 0);
+}
 
 async function renderHelpSettings() {
   helpOptions = await api("/api/hulp/opties").catch(() => helpOptions);
@@ -464,12 +620,14 @@ async function renderHelpSettings() {
   const voices = [...new Set([...helpOptions.online_stemmen, config.hulpknop.online_stem])];
   voiceSelect.replaceChildren(...voices.map((v) => h("option", { value: v }, v)));
   $("#herinnering-soort").replaceChildren(...helpOptions.soorten.map((k) => h("option", { value: k }, SOORT_LABELS[k] || k)));
+  $("#modelkeuzes").replaceChildren(...(helpOptions.modellen || []).map((m) => h("option", { value: m.id }, m.naam)));
   $$("[data-pad]").forEach((el) => {
     const value = getPath(config, el.dataset.pad);
     if (el.type === "checkbox") el.checked = !!value;
     else el.value = value ?? "";
   });
   $("#snelheid-waarde").textContent = `${config.hulpknop.spreeksnelheid}×`;
+  updateModelNote();
   renderWindows();
   loadKey();
 }
@@ -528,8 +686,68 @@ function updateHelpStatus(hulp) {
 }
 
 async function loadHelp() {
-  await Promise.all([loadRequests(), loadMemories(), loadConversations(), loadKey()]);
+  await Promise.all([loadRequests(), loadMemories(), loadConversations(), loadKey(), loadSummaries(), loadCosts()]);
 }
+
+// Waarden uit het protocol (docs/protocol.md, 6.4); de oude waarden van 0.5.1 blijven leesbaar.
+const CATEGORIE_LABELS = {
+  activiteit: "activiteit", orientatie: "tijd en oriëntatie", herinnering: "herinneringen", gezelschap: "gezelschap",
+  praktisch: "hulp bij een taak", gezondheid: "gezondheid", onrust: "onrust of verwarring",
+  begeleider: "contact met begeleider", technisch: "technisch probleem", overig: "overig",
+  taakhulp: "hulp bij een taak", tijd_en_planning: "tijd en planning", contact_begeleider: "contact met begeleider",
+  medicatie: "medicijnen", veiligheid: "veiligheid", onrust_of_verwarring: "onrust of verwarring",
+};
+const UITKOMST_LABELS = {
+  opgelost: "opgelost", activiteit_gestart: "activiteit gestart", begeleider_ingeschakeld: "doorgegeven aan begeleider",
+  doorverwezen_noodplan: "noodplan genoemd", afgebroken: "afgebroken", niet_begrepen: "niet begrepen",
+  technische_fout: "technische fout",
+  geholpen: "geholpen", doorverwezen_naar_begeleider: "doorgegeven aan begeleider", niet_opgelost: "niet opgelost",
+};
+
+async function loadSummaries() {
+  const items = await api("/api/hulp/samenvattingen").catch(() => []);
+  $("#samenvattingen").replaceChildren(...(items.length ? items.slice(0, 30).map((s) => h("div", { class: "request" },
+    h("div", { class: "request-head" },
+      `${s.spoed ? "🚨 Spoed · " : ""}${time(s.begin)} · ${CATEGORIE_LABELS[s.categorie] || s.categorie} · ${UITKOMST_LABELS[s.uitkomst] || s.uitkomst}`),
+    h("div", {}, s.korte_samenvatting || ""),
+    h("div", { class: "muted small" },
+      `${s.beurten} beurten · ${s.niet_verstaan}× niet verstaan · ${Math.round(s.duur_s / 6) / 10} min${s.bron === "pi" ? " · samengevat door de slingbag zelf" : ""}`)))
+    : [h("p", { class: "muted" }, "Nog geen gespreksoverzichten.")]));
+}
+$("#samenvattingen-wissen").addEventListener("click", async () => {
+  if (!confirm("Alle gespreksoverzichten wissen?")) return;
+  await api("/api/hulp/samenvattingen", { method: "DELETE" });
+  loadSummaries();
+});
+
+function dollars(usd) { return usd == null ? "—" : `$${Number(usd).toFixed(usd < 0.1 ? 4 : 2)}`; }
+function secs(s) { return s == null ? "—" : `${String(s).replace(".", ",")} s`; }
+
+async function loadCosts() {
+  const data = await api("/api/hulp/kosten").catch(() => ({ dagen: [] }));
+  if (!data.dagen.length) {
+    $("#kosten").replaceChildren(h("p", { class: "muted" }, "Nog geen aanroepen."));
+    return;
+  }
+  const head = h("tr", {}, ...["Dag", "Aanroepen", "Kosten", "Eerste zin", "Spraak naar tekst", "Stem per zin"].map((t) => h("th", {}, t)));
+  const body = data.dagen.map((d) => {
+    const kind = (k) => d.per_soort[k] || {};
+    const cost = dollars(d.kosten_usd) + (d.kosten_onbekend ? ` (+${d.kosten_onbekend} onbekend)` : "");
+    return h("tr", {},
+      h("td", {}, new Date(d.datum).toLocaleDateString("nl-NL", { weekday: "short", day: "numeric", month: "short" })),
+      h("td", {}, `${d.aanroepen}${d.fouten ? ` (${d.fouten} mislukt)` : ""}`),
+      h("td", {}, cost),
+      h("td", {}, secs(kind("gesprek").gem_eerste_zin_s)),
+      h("td", {}, secs(kind("transcriptie").gem_duur_s)),
+      h("td", {}, secs(kind("stem").gem_duur_s)));
+  });
+  $("#kosten").replaceChildren(h("table", {}, h("thead", {}, head), h("tbody", {}, ...body)));
+}
+$("#kosten-wissen").addEventListener("click", async () => {
+  if (!confirm("Het kostenoverzicht wissen?")) return;
+  await api("/api/hulp/kosten", { method: "DELETE" });
+  loadCosts();
+});
 
 async function loadKey() {
   const key = await api("/api/hulp/sleutel").catch(() => null);
@@ -654,6 +872,69 @@ $("#push-test").addEventListener("click", async () => {
   catch (e) { toast(e.message, true); }
 });
 
+// --- cloud ------------------------------------------------------------------------------
+
+async function loadCloud() {
+  let c;
+  try { c = await api("/api/cloud"); } catch { return; }
+  const status = c.ingetrokken ? "De cloud heeft deze slingbag ontkoppeld. Koppel opnieuw met een nieuwe code."
+    : c.gekoppeld ? `Gekoppeld${c.laatste_sync ? `, laatst gesynchroniseerd ${time(c.laatste_sync)}` : ", nog niet gesynchroniseerd"}.`
+    : "Niet gekoppeld. De slingbag werkt zelfstandig.";
+  $("#cloud-status").textContent = status;
+  const rows = [];
+  if (c.gekoppeld) {
+    rows.push(`Apparaat ${c.apparaat_id.slice(0, 8)} · instellingen versie ${c.instellingen_versie}`);
+    rows.push(`Logboek: ${c.wachtend} gebeurtenis(sen) wachten, bevestigd t/m ${c.bevestigd_seq}`);
+  }
+  if (c.laatste_fout) rows.push(`Laatste fout (${time(c.laatste_fout.tijd)}): ${c.laatste_fout.melding}`);
+  rows.push(`Live-verbinding: ${c.websocket.verbonden ? "verbonden" : c.websocket.melding}`);
+  rows.push(`Bluetooth (${c.bluetooth_naam}): ${c.bluetooth.melding}`);
+  if (c.koppelmodus) rows.push(`Koppelmodus tot ${time(c.koppelmodus_tot)}${c.koppelmodus_reden === "eerste_start" ? " (eerste start)" : ""}`);
+  else rows.push("Geen koppelmodus: koppelen en ontkoppelen kan na geel en blauw 5 seconden op de slingbag.");
+  if (c.ontwikkelsleutels) rows.push(`Ontwikkelsleutels: ${c.ontwikkelsleutels}`);
+  rows.push(`Cloud-API: ${c.api_adres || "nog niet ingesteld"} · sleutel ${c.vingerafdruk}${c.ontwikkelmodus ? " · ontwikkelmodus" : ""}`);
+  if (c.gekoppeld && c.transcripten_delen) rows.push("Gesprekstekst delen staat aan (ingesteld door de zorgorganisatie).");
+  if (c.quarantaine) rows.push(`${c.quarantaine} logboekregel(s) geweigerd door de cloud; bewaard op de slingbag.`);
+  $("#cloud-gegevens").replaceChildren(...rows.map((r) => h("p", { class: "muted" }, r)));
+  $("#cloud-koppelen").classList.toggle("hidden", c.gekoppeld && !c.ingetrokken);
+  $("#cloud-sync").disabled = !c.gekoppeld;
+  $("#cloud-ontkoppel").disabled = !c.gekoppeld || (!c.koppelmodus && !c.ingetrokken);
+  // Koppelmodus start op de slingbag zelf; alleen in de simulatie (zonder knoppen) via de app.
+  $("#cloud-koppelmodus").classList.toggle("hidden", !c.koppelmodus_via_app);
+}
+
+$("#cloud-koppel").addEventListener("click", async (e) => {
+  if (JSON.stringify(config.cloud) !== JSON.stringify(savedConfig.cloud)) return toast("Sla eerst de cloudinstellingen op.", true);
+  e.target.disabled = true;
+  try {
+    await api("/api/cloud/koppelen", { method: "POST", json: { code: $("#cloud-code").value } });
+    $("#cloud-code").value = "";
+    toast("Gekoppeld met de cloud");
+  } catch (err) { toast(err.message, true); }
+  e.target.disabled = false;
+  loadCloud();
+});
+$("#cloud-sync").addEventListener("click", async () => {
+  try { await api("/api/cloud/sync", { method: "POST" }); toast("Synchroniseren gestart"); }
+  catch (e) { toast(e.message, true); }
+  setTimeout(loadCloud, 2000);
+});
+$("#cloud-koppelmodus").addEventListener("click", async () => {
+  try { await api("/api/cloud/koppelmodus", { method: "POST" }); toast("Koppelmodus staat 10 minuten aan"); }
+  catch (e) { toast(e.message, true); }
+  loadCloud();
+});
+$("#cloud-ontkoppel").addEventListener("click", async () => {
+  if (!confirm("Ontkoppelen? Logboekregels die nog niet verstuurd zijn, vervallen. Trek de slingbag ook in de web-app in.")) return;
+  try {
+    const r = await api("/api/cloud/ontkoppelen", { method: "POST" });
+    toast(r.cloud_ingelicht ? "Ontkoppeld" : "Ontkoppeld op de slingbag; trek hem ook in de web-app in");
+  }
+  catch (e) { toast(e.message, true); }
+  loadCloud();
+});
+setInterval(() => { if ($("#tab-instellingen").classList.contains("active")) loadCloud(); }, 10000);
+
 function changed() { renderAll(); markDirty(); }
 
 function renderAll() {
@@ -668,6 +949,7 @@ $("#opslaan").addEventListener("click", async () => {
   try {
     await api("/api/config", { method: "PUT", json: config });
     savedConfig = structuredClone(config);
+    renderLive();
     markDirty();
     toast("Opgeslagen. Spraak wordt voorbereid.");
     refreshStatus();
@@ -690,7 +972,9 @@ async function init(fetchConfig = true) {
   renderAll();
   renderSettings(voices);
   renderSpeaker();
+  renderLive();
   await renderHelpSettings();
+  loadCloud();
   markDirty();
 }
 

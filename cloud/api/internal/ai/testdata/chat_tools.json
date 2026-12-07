@@ -1,0 +1,4 @@
+{"id":"gen-1764498100-def","provider":"Anthropic","model":"anthropic/claude-sonnet-5.5","object":"chat.completion","created":1764498100,
+ "choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,
+   "tool_calls":[{"id":"call_1","type":"function","function":{"name":"top_categorieen","arguments":"{\"aantal\":3}"}}]}}],
+ "usage":{"prompt_tokens":1500,"completion_tokens":40,"total_tokens":1540,"cost":0.0051}}

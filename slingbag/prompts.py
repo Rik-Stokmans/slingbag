@@ -8,8 +8,11 @@ de herinneringen en de actuele situatie (tijd, planning, bereikbaarheid van de b
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 
+from . import taal
+from .cloud.protocol import SUMMARY_CATEGORIES, SUMMARY_OUTCOMES
 from .begeleider import DAGNAMEN, caretaker_name, describe_moment, is_available, next_available
 
 MAANDEN = ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus",
@@ -39,6 +42,9 @@ Je doel, in deze volgorde:
 
 # Hoe je praat (alles wat je schrijft wordt hardop voorgelezen)
 - Gewone spreektaal in het Nederlands. Korte zinnen van hooguit vijftien woorden.
+- Begin elk antwoord met een korte eerste zin van hooguit acht woorden, zodat de gebruiker je meteen
+  hoort. Die eerste zin zegt al iets wezenlijks, bijvoorbeeld "Het is nu kwart over tien." of "Dat
+  klinkt vervelend." Geen opvulling zoals "Goede vraag".
 - Hooguit drie zinnen per beurt. Eén vraag tegelijk, en eindig met die vraag of met wat de gebruiker
   nu kan doen.
 - Geen opsommingen, kopjes, sterretjes, emoji, afkortingen of haakjes. Schrijf tijden zoals je ze
@@ -100,6 +106,8 @@ daarna het noodplan als dat nodig is. Zonder spoed vraag je eerst of de gebruike
 Vertel daarna eerlijk wat de tool teruggeeft. Beloof niet dat iemand komt of belt als dat niet
 bevestigd is. Is de begeleider niet bereikbaar, zeg dan wanneer wel, en wat de gebruiker intussen
 kan doen. Bij acuut gevaar geldt altijd het noodplan, ook als de begeleider wel bereikbaar is.
+Schrijf bij reden kort en feitelijk wat er nodig is, zonder namen van personen, en kies bij categorie
+waar de hulpvraag over gaat.
 
 # Onthouden
 Na het gesprek worden belangrijke dingen automatisch onthouden. Zegt de gebruiker "onthoud dat…",
@@ -118,8 +126,11 @@ TOOLS = [
                        "begeleider nu bereikbaar is en wat je de gebruiker eerlijk kunt vertellen.",
         "parameters": {"type": "object", "properties": {
             "reden": {"type": "string", "description": "Korte, feitelijke omschrijving voor de begeleider, "
-                                                       "zonder pincodes of wachtwoorden."},
+                                                       "zonder namen van personen, pincodes of wachtwoorden."},
             "spoed": {"type": "boolean", "description": "Waar bij (mogelijk) gevaar voor de gebruiker."},
+            "categorie": {"type": "string", "enum": list(SUMMARY_CATEGORIES),
+                          "description": "Waar de hulpvraag over gaat, bijvoorbeeld praktisch als de gebruiker "
+                                         "iets zoekt of orientatie bij vragen over dag, tijd of plaats."},
         }, "required": ["reden", "spoed"]},
     }},
     {"type": "function", "function": {
@@ -147,9 +158,33 @@ def part_of_day(moment: datetime) -> str:
     return "ochtend" if 6 <= hour < 12 else "middag" if 12 <= hour < 18 else "avond" if 18 <= hour < 24 else "nacht"
 
 
-def greeting(settings: dict, moment: datetime) -> str:
+NOODPLAN_EN = ("Call 112 in case of immediate danger, such as a fall where you cannot get up, "
+               "chest pain or fire.")
+
+ENGLISH = """\
+# LANGUAGE: ENGLISH
+The user speaks English. These instructions are written in Dutch, but you must ALWAYS speak and write
+in clear, simple, spoken English, in every turn, even if a tool result, a memory or a message from the
+caregiver is in Dutch: translate it naturally. Write times as you would say them in English
+("half past ten", "quarter past three"). Ignore the Dutch je/u distinction; just be warm and polite.
+"""
+
+
+def emergency_plan(settings: dict, lang: str = "nl") -> str:
+    """Het noodplan; in het Engels vervangt een Engelse tekst het Nederlandse standaardplan."""
+    plan = (settings["gebruiker"].get("noodplan") or "").strip()
+    if lang == "en" and (not plan or plan.startswith("Bel 112 bij direct gevaar")):
+        return NOODPLAN_EN
+    return plan or "Bel 112 bij direct gevaar."
+
+
+def greeting(settings: dict, moment: datetime, lang: str = "nl") -> str:
     """Vaste begroeting, zodat de gebruiker direct na het verbindingsgeluid iets hoort."""
     name = settings["gebruiker"].get("naam", "").strip()
+    if lang == "en":
+        hello = {"ochtend": "Good morning", "middag": "Good afternoon", "avond": "Good evening",
+                 "nacht": "Hello"}[part_of_day(moment)]
+        return f"{hello}{' ' + name if name else ''}, I'm here. How can I help you?"
     hello = {"ochtend": "Goedemorgen", "middag": "Goedemiddag", "avond": "Goedenavond", "nacht": "Hallo"}[
         part_of_day(moment)]
     if settings["gebruiker"].get("aanspreekvorm") == "u":
@@ -177,6 +212,10 @@ def system_prompt(config: dict, memories: list[dict], open_requests: list[dict],
     name = caretaker_name(settings)
     form = "u" if user.get("aanspreekvorm") == "u" else "je"
     guidelines = GUIDELINES.format(aanspreekvorm=f'"{form}"', begeleider=name)
+    lang = taal.taal(config)
+    if lang == "en":
+        guidelines = ENGLISH + "\n" + guidelines.replace("Gewone spreektaal in het Nederlands",
+                                                         "Gewone spreektaal in het Engels")
 
     available = is_available(settings, moment)
     if available:
@@ -191,7 +230,8 @@ def system_prompt(config: dict, memories: list[dict], open_requests: list[dict],
         profile.append(f"Wat de begeleider over de gebruiker vertelt:\n{user['over'].strip()}")
     caretaker_line = name + (f" ({caretaker['relatie']})" if caretaker.get("relatie") else "")
 
-    activities = "\n".join(f"- id {a['id']}: {a['naam']}" for a in config.get("activiteiten", [])) or "- geen"
+    activities = "\n".join(f"- id {a['id']}: {taal.activiteit(a, lang)['naam']}"
+                           for a in config.get("activiteiten", [])) or "- geen"
     today = moment.date().isoformat()
     requests = "\n".join(
         f"- om {r['tijdstip'][11:16]}: {r['reden']}"
@@ -209,7 +249,7 @@ def system_prompt(config: dict, memories: list[dict], open_requests: list[dict],
 {caretaker_line}. {reach}
 
 # Noodplan
-{user.get('noodplan') or 'Bel 112 bij direct gevaar.'}
+{emergency_plan(settings, lang)}
 
 # Nu
 Het is {spoken_date(moment)}, {moment:%H:%M} uur ({part_of_day(moment)}).
@@ -220,7 +260,25 @@ Geplande activiteiten vandaag: {', '.join(upcoming) if upcoming else 'geen'}.
 
 # Eerdere hulpvragen van vandaag
 {_requests_block(requests, name)}
-"""
+""" + (f"\n{ENGLISH}" if lang == "en" else "")
+
+
+def planned_today(config: dict, moment: datetime) -> list[str]:
+    """De actieve planningsmomenten van vandaag, zoals "10:30 koffiezetten"."""
+    lang = taal.taal(config)
+    names = {a["id"]: taal.activiteit(a, lang)["naam"] for a in config.get("activiteiten", [])}
+    return [f"{entry['tijd']} {names.get(entry['activiteit'], entry['activiteit'])}"
+            for entry in sorted(config.get("planning", []), key=lambda e: e["tijd"])
+            if entry.get("actief") and moment.isoweekday() in entry["dagen"]]
+
+
+def conversation_system(config: dict, memories: list[dict], open_requests: list[dict], moment: datetime,
+                        hello: str) -> list[dict]:
+    """Het systeembericht van een gesprek, zoals het naar het model gaat (ook gebruikt door evals/)."""
+    text = system_prompt(config, memories, open_requests, moment, planned_today(config, moment))
+    text += f"\nJe hebt het gesprek net geopend met: \"{hello}\""
+    # Cache-markering: bij elke volgende beurt hoeft het model de lange instructie niet opnieuw te lezen.
+    return [{"role": "system", "content": [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]}]
 
 
 def _requests_block(requests: str, name: str) -> str:
@@ -231,10 +289,16 @@ def _requests_block(requests: str, name: str) -> str:
             "gaat, en waarschuw alleen opnieuw als de gebruiker zegt dat het nog speelt of erger is geworden.")
 
 
+# Categorie en uitkomst zijn meteen de waarden uit het syncprotocol (docs/protocol.md, 6.4), zodat de
+# samenvatting zonder omzetting naar de cloud kan.
+CATEGORIEEN = SUMMARY_CATEGORIES
+UITKOMSTEN = SUMMARY_OUTCOMES
+SAMENVATTING_MAX = 200
+
 MEMORY_PROMPT = """\
 Je beheert het geheugen van een spraakassistent voor iemand met dementie. Hieronder staan de huidige
 herinneringen (met id) en het gesprek dat net is afgelopen. Bepaal welke herinneringen moeten worden
-toegevoegd, bijgewerkt of verwijderd.
+toegevoegd, bijgewerkt of verwijderd, en maak een korte, gestructureerde samenvatting van het gesprek.
 
 Regels:
 - Onthoud alleen wat bij een volgend gesprek helpt: namen en relaties, voorkeuren, gewoontes,
@@ -251,8 +315,21 @@ Regels:
 
 Soorten: persoon, voorkeur, routine, gezondheid, afspraak, overig.
 
+Samenvatting (voor de begeleider en voor trends; zonder namen, zonder citaten):
+- categorie: een van {categorieen}. (orientatie = vragen over tijd, dag of plaats; praktisch = hulp
+  bij een taak; onrust = onrust of verwarring; begeleider = de gebruiker wilde de begeleider spreken.)
+- uitkomst: een van {uitkomsten}. (begeleider_ingeschakeld = er is een bericht naar de begeleider
+  gegaan; doorverwezen_noodplan = het noodplan is genoemd bij gevaar.)
+- spoed: true als er (mogelijk) gevaar was, anders false.
+- beurten: hoe vaak de gebruiker iets zei.
+- niet_verstaan: hoe vaak de assistent of de gebruiker elkaar niet begreep.
+- korte_samenvatting: één neutrale zin van hooguit twintig woorden over waar het gesprek over ging en
+  hoe het afliep. Schrijf "de gebruiker" en "de begeleider", nooit een naam, adres, telefoonnummer
+  of letterlijke uitspraak.
+
 Antwoord alleen met JSON in deze vorm:
-{{"toevoegen": [{{"tekst": "...", "soort": "..."}}], "bijwerken": [{{"id": "...", "tekst": "..."}}], "verwijderen": ["id"]}}
+{{"toevoegen": [{{"tekst": "...", "soort": "..."}}], "bijwerken": [{{"id": "...", "tekst": "..."}}], "verwijderen": ["id"],
+ "samenvatting": {{"categorie": "...", "uitkomst": "...", "spoed": false, "beurten": 0, "niet_verstaan": 0, "korte_samenvatting": "..."}}}}
 
 Huidige herinneringen:
 {herinneringen}
@@ -267,7 +344,41 @@ def memory_prompt(memories: list[dict], transcript: list[dict], moment: datetime
                          ensure_ascii=False, indent=1)
     talk = "\n".join(f"{'Gebruiker' if t['rol'] == 'gebruiker' else 'Assistent'}: {t['tekst']}"
                      for t in transcript)
-    return MEMORY_PROMPT.format(datum=spoken_date(moment), herinneringen=current, gesprek=talk)
+    return MEMORY_PROMPT.format(datum=spoken_date(moment), herinneringen=current, gesprek=talk,
+                                categorieen=", ".join(CATEGORIEEN), uitkomsten=", ".join(UITKOMSTEN))
+
+
+def _count(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        return None
+    return int(value)
+
+
+def clean_summary(data, names: list[str], local: dict) -> dict:
+    """Controleert de samenvatting van het model en maakt er een veilige vaste vorm van.
+
+    Alleen de vaste velden komen erin (nooit de gesprekstekst). Bekende namen worden vervangen,
+    getallen die de Pi zelf heeft geteld gaan voor, en spoed telt als het model óf de Pi het zag.
+    ``local`` bevat ``beurten``, ``niet_verstaan``, ``spoed`` en ``uitkomst`` zoals de Pi ze zag.
+    """
+    data = data if isinstance(data, dict) else {}
+    category = data.get("categorie") if data.get("categorie") in CATEGORIEEN else "overig"
+    outcome = data.get("uitkomst") if data.get("uitkomst") in UITKOMSTEN else local.get("uitkomst", "opgelost")
+    text = " ".join(str(data.get("korte_samenvatting") or "").split())
+    for name in sorted({n.strip() for n in names if n and len(n.strip()) > 1}, key=len, reverse=True):
+        text = re.sub(rf"\b{re.escape(name)}\b", "iemand", text, flags=re.IGNORECASE)
+    text = re.sub(r"\+?\d[\d\s-]{7,}\d", "[nummer]", text)  # telefoonnummers en dergelijke
+    if len(text) > SAMENVATTING_MAX:
+        text = text[:SAMENVATTING_MAX - 1].rsplit(" ", 1)[0] + "…"
+    model_misunderstood = _count(data.get("niet_verstaan")) or 0
+    return {
+        "categorie": category,
+        "uitkomst": outcome,
+        "spoed": bool(data.get("spoed") is True or local.get("spoed")),
+        "beurten": int(local.get("beurten", 0)),
+        "niet_verstaan": max(int(local.get("niet_verstaan", 0)), model_misunderstood),
+        "korte_samenvatting": text,
+    }
 
 
 def parse_json(text: str) -> dict:
