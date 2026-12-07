@@ -1,4 +1,4 @@
-// Eén cliënt met tabbladen: activiteiten, profielen, planning, instellingen en gesprekken.
+// Eén cliënt met tabbladen: activiteiten, profielen, planning, instellingen, gesprekken en patronen.
 import { Link, useParams, useSearchParams } from "react-router";
 import { useLoad } from "../../api/useApi";
 import { useAuth } from "../../auth/AuthContext";
@@ -9,6 +9,7 @@ import { ConversationsTab } from "./ConversationsTab";
 import { ProfilesTab } from "./ProfilesTab";
 import { ScheduleTab } from "./ScheduleTab";
 import { SettingsTab } from "./SettingsTab";
+import { ClientPatterns } from "../trends/Patterns";
 
 export function ClientDetailPage() {
   const { clientId = "" } = useParams();
@@ -62,6 +63,7 @@ export function ClientDetailPage() {
                   label: "Gesprekken",
                   content: <ConversationsTab client={c} onClientChange={(next) => client.setData(next)} />,
                 },
+                { id: "patronen", label: "Patronen en suggesties", content: <ClientPatterns clientId={c.id} /> },
               ]}
             />
           </>

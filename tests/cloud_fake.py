@@ -29,7 +29,9 @@ CLOUD_PUBLIC = VECTORS["keys"]["cloud"]["public_key"]
 TRUSTED = [{"key_id": CLOUD_KEY_ID, "public_key": CLOUD_PUBLIC}]
 BASE = "https://api.slingbag.test"
 
-EVENT_FIELDS = {"seq", "ts", "type", "session", "state", "activity", "step", "detail", "summary"}
+EVENT_FIELDS = {"seq", "ts", "type", "session", "state", "activity", "step", "detail", "summary", "help_request"}
+HELP_REQUEST_FIELDS = {"category", "reason", "urgent", "requested_at"}  # plus optioneel outcome
+HELP_REQUEST_OUTCOMES = {None, "begeleider_gemeld", "bericht_klaargezet"}
 SUMMARY_FIELDS = {"category", "outcome", "urgent", "turns", "misunderstandings", "duration_s", "started_at", "text"}
 CATEGORIES = {"activiteit", "orientatie", "herinnering", "gezelschap", "praktisch", "gezondheid", "onrust",
               "begeleider", "technisch", "overig"}
@@ -267,6 +269,15 @@ class FakeCloud:
                 assert len(summary["text"]) <= 300
             else:
                 assert "summary" not in event
+            if event["type"] == "hulpvraag":
+                # Zoals de cloud (docs/protocol.md 6.5): vaste velden, onbekende velden geweigerd.
+                request = event["help_request"]
+                assert HELP_REQUEST_FIELDS <= set(request) <= HELP_REQUEST_FIELDS | {"outcome"}, set(request)
+                assert request["category"] in CATEGORIES and isinstance(request["urgent"], bool)
+                assert 1 <= len(request["reason"]) <= 200
+                assert request.get("outcome") in HELP_REQUEST_OUTCOMES
+            else:
+                assert "help_request" not in event
             if event["seq"] in stored:
                 duplicates += 1
             else:

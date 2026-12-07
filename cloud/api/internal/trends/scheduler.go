@@ -92,7 +92,8 @@ func (s *Service) RunScheduled(ctx context.Context, now time.Time) (int, error) 
 }
 
 // StartScheduler start de planner op de achtergrond tot ctx klaar is. De eerste ronde is na
-// initialDelay, daarna elke s.SchedulerInterval.
+// initialDelay, daarna elke s.SchedulerInterval. Elke ronde werkt eerst de patronen bij
+// (RunPatterns) en maakt daarna de ontbrekende weekoverzichten (RunScheduled).
 func (s *Service) StartScheduler(ctx context.Context, initialDelay time.Duration) {
 	s.wg.Add(1)
 	go func() {
@@ -105,6 +106,7 @@ func (s *Service) StartScheduler(ctx context.Context, initialDelay time.Duration
 				return
 			case <-timer.C:
 			}
+			s.runPatternsInLoop(ctx)
 			n, err := s.RunScheduled(ctx, s.Now())
 			switch {
 			case err != nil && ctx.Err() == nil:

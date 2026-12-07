@@ -1691,6 +1691,136 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
+  /v1/trends/patterns:
+    get:
+      tags: [trends]
+      operationId: listOrgPatterns
+      summary: Patronen en suggesties van de hele organisatie
+      description: |
+        Terugkerende onderwerpen per cliënt uit de gesprekssamenvattingen en hulpvragen, met de
+        suggesties voor de begeleider. Signalen, geen diagnoses. Elke keer bekijken komt in het
+        auditlog (`pattern.list_viewed`). Standaard alleen actieve patronen.
+      parameters:
+        - $ref: "#/components/parameters/OrgHeader"
+        - { name: status, in: query, schema: { type: string, enum: [actief, afgenomen, alle], default: actief } }
+      responses:
+        "200":
+          description: Nieuwe patronen eerst, dan de meeste keren.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PatternList" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /v1/trends/patterns/analyse:
+    post:
+      tags: [trends]
+      operationId: analysePatterns
+      summary: Patronen nu analyseren
+      description: |
+        Admin en begeleider. Groepeert de samenvattingen en hulpvragen van het venster per cliënt
+        op onderwerp (categorie plus genormaliseerde kernwoorden, zonder AI) en werkt de patronen
+        bij. Een nieuw patroon krijgt 1 tot 3 suggesties: van het model (vaste prompt, tekst van het
+        apparaat afgebakend) of uit vaste regels per categorie als de AI niet beschikbaar is.
+        Medische onderwerpen krijgen alleen "Bespreek dit met het zorgteam of de huisarts.". Is het
+        AI-maandbudget bereikt, dan komt er alleen het patroon (`budget_exceeded`); de suggesties
+        volgen bij een latere analyse. De planner in de API doet dit ook elk uur.
+      parameters: [{ $ref: "#/components/parameters/OrgHeader" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                client_id: { type: string, format: uuid, description: Optioneel alleen deze cliënt. }
+      responses:
+        "200":
+          description: Wat er veranderde.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PatternAnalysis" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/trends/patterns/settings:
+    parameters: [{ $ref: "#/components/parameters/OrgHeader" }]
+    get:
+      tags: [trends]
+      operationId: getPatternSettings
+      summary: Drempels voor patronen
+      responses:
+        "200":
+          description: De drempels (standaard 3 keer in 14 dagen).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PatternSettings" }
+    put:
+      tags: [trends]
+      operationId: updatePatternSettings
+      summary: Drempels voor patronen instellen (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PatternSettings" }
+      responses:
+        "200":
+          description: Opgeslagen; geldt vanaf de volgende analyse.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PatternSettings" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /v1/trends/clients/{clientId}/patterns:
+    get:
+      tags: [trends]
+      operationId: listClientPatterns
+      summary: Patronen en suggesties van een cliënt
+      description: Ook afgenomen patronen (voor de vergelijking vóór en na een uitgevoerde suggestie). Bekijken komt in het auditlog (`client.patterns_viewed`).
+      parameters:
+        - $ref: "#/components/parameters/OrgHeader"
+        - $ref: "#/components/parameters/ClientId"
+        - { name: status, in: query, schema: { type: string, enum: [actief, afgenomen, alle], default: alle } }
+      responses:
+        "200":
+          description: Nieuwe patronen eerst.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PatternList" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /v1/trends/suggestions/{suggestionId}/feedback:
+    post:
+      tags: [trends]
+      operationId: giveSuggestionFeedback
+      summary: Suggestie markeren als gedaan of niet nuttig
+      description: |
+        Admin en begeleider. Bij `gedaan` legt de cloud de datum vast (nog eens gedaan houdt de
+        eerste datum), zodat de vergelijking vóór en na kan worden getoond. Komt in het auditlog
+        (`pattern_suggestion.feedback`).
+      parameters:
+        - $ref: "#/components/parameters/OrgHeader"
+        - { name: suggestionId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              additionalProperties: false
+              properties:
+                status: { type: string, enum: [gedaan, niet_nuttig] }
+                note: { type: [string, "null"], maxLength: 500, description: Optionele notitie. }
+      responses:
+        "200":
+          description: De bijgewerkte suggestie, bij gedaan met de vergelijking.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PatternSuggestion" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+
   # ---------------------------------------------------------------- ai
   /v1/device/ai/chat:
     post:
@@ -2724,9 +2854,9 @@ components:
         errors: { type: array, maxItems: 20, items: { type: string, maxLength: 300 } }
     EventType:
       type: string
-      description: Gebeurtenis uit het logboek van de Pi, of gesprek_samenvatting.
+      description: Gebeurtenis uit het logboek van de Pi, gesprek_samenvatting of hulpvraag.
       pattern: "^[a-z][a-z0-9_]{0,39}$"
-      examples: [uitnodiging, keuze, stap, herhaal, pauze, hervat, hulp_gevraagd, hulp_begeleider, afgerond, gesprek_samenvatting]
+      examples: [uitnodiging, keuze, stap, herhaal, pauze, hervat, hulp_gevraagd, hulp_begeleider, afgerond, gesprek_samenvatting, hulpvraag]
     ConversationSummary:
       type: object
       description: Gestructureerde samenvatting van één hulpknopgesprek. Nooit een transcriptie of namen.
@@ -2745,6 +2875,21 @@ components:
         duration_s: { type: integer, minimum: 0, maximum: 7200 }
         started_at: { type: string, format: date-time }
         text: { type: string, maxLength: 300, description: Korte samenvatting zonder namen. }
+    HelpRequest:
+      type: object
+      description: |
+        Een hulpvraag: het moment waarop de hulpknop een mens inschakelde (docs/protocol.md 6.5).
+        Alleen categorie, een korte reden zonder namen, spoed, uitkomst en tijdstip; nooit gesprekstekst.
+      required: [category, reason, urgent, requested_at]
+      additionalProperties: false
+      properties:
+        category:
+          type: string
+          enum: [activiteit, orientatie, herinnering, gezelschap, praktisch, gezondheid, onrust, begeleider, technisch, overig]
+        reason: { type: string, minLength: 1, maxLength: 200, description: Korte reden zonder namen of telefoonnummers. }
+        urgent: { type: boolean }
+        outcome: { type: [string, "null"], enum: [begeleider_gemeld, bericht_klaargezet, null], description: Null als het niet bekend is. }
+        requested_at: { type: string, format: date-time }
     Event:
       type: object
       required: [seq, ts, type]
@@ -2759,6 +2904,7 @@ components:
         step: { type: [integer, "null"], minimum: 0 }
         detail: { type: string, maxLength: 500 }
         summary: { $ref: "#/components/schemas/ConversationSummary", description: Alleen bij gesprek_samenvatting. }
+        help_request: { $ref: "#/components/schemas/HelpRequest", description: Alleen bij hulpvraag. }
     EventBatch:
       type: object
       required: [device_id, events]
@@ -3076,6 +3222,125 @@ components:
         previous_figures: { $ref: "#/components/schemas/TrendSeries" }
         error: { type: [string, "null"], description: Reden bij status mislukt. }
         created_at: { type: string, format: date-time }
+        new_patterns:
+          type: array
+          description: Patronen die in deze week ontdekt zijn (vaste gegevens, niet van het model).
+          items: { $ref: "#/components/schemas/DigestPattern" }
+        open_suggestions:
+          type: array
+          description: Openstaande suggesties bij actieve patronen van de cliënt.
+          items: { $ref: "#/components/schemas/DigestSuggestion" }
+    DigestPattern:
+      type: object
+      required: [pattern_id, label, occurrences, trend]
+      properties:
+        pattern_id: { type: string, format: uuid }
+        label: { type: string, examples: ["Praktisch: borden"] }
+        occurrences: { type: integer }
+        trend: { type: string, enum: [stijgend, dalend, gelijk] }
+    DigestSuggestion:
+      type: object
+      required: [suggestion_id, pattern_id, pattern_label, text]
+      properties:
+        suggestion_id: { type: string, format: uuid }
+        pattern_id: { type: string, format: uuid }
+        pattern_label: { type: string }
+        text: { type: string }
+    PatternSettings:
+      type: object
+      required: [min_count, window_days]
+      additionalProperties: false
+      description: Een onderwerp is een patroon als het minstens min_count keer voorkwam binnen window_days dagen.
+      properties:
+        min_count: { type: integer, minimum: 2, maximum: 20, default: 3 }
+        window_days: { type: integer, minimum: 7, maximum: 90, default: 14 }
+    SuggestionEffect:
+      type: object
+      description: |
+        Hoe vaak het patroon voorkwam in de periode vóór "gedaan" (period_days lang) en sinds
+        "gedaan" (after_days, hooguit period_days). change vergelijkt het aantal per dag; korter
+        dan 3 dagen is te_vroeg.
+      required: [done_at, period_days, before, after_days, after, change]
+      properties:
+        done_at: { type: string, format: date-time }
+        period_days: { type: integer }
+        before: { type: integer }
+        after_days: { type: integer }
+        after: { type: integer }
+        change: { type: string, enum: [minder, meer, gelijk, te_vroeg] }
+    PatternSuggestion:
+      type: object
+      description: Een praktische suggestie voor de begeleider. Een signaal, nooit een diagnose of medisch advies.
+      required: [id, pattern_id, kind, text, source, status, note, done_at, acted_by, acted_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        pattern_id: { type: string, format: uuid }
+        kind: { type: string, enum: [label_foto, vaste_plek, herinnering, activiteit, zorgteam, overig] }
+        text: { type: string }
+        source: { type: string, enum: [ai, regel], description: "Van het model of uit de vaste regels per categorie." }
+        status: { type: string, enum: [open, gedaan, niet_nuttig] }
+        note: { type: [string, "null"] }
+        done_at: { type: [string, "null"], format: date-time, description: Wanneer de suggestie als gedaan is gemarkeerd. }
+        acted_by: { type: [string, "null"], format: uuid }
+        acted_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+        effect: { $ref: "#/components/schemas/SuggestionEffect" }
+    Pattern:
+      type: object
+      description: |
+        Een terugkerend onderwerp bij één cliënt, uit gesprekssamenvattingen en hulpvragen
+        (categorie plus kernwoorden, zonder AI). Een signaal, geen diagnose.
+      required: [id, client_id, client_code, category, label, keywords, occurrences, recent_count, previous_count, trend, status,
+                 is_new, first_seen_at, last_seen_at, detected_at, analysed_at, examples, sources, window_days, min_count,
+                 suggestion_state, suggestions]
+      properties:
+        id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        client_code: { type: string }
+        client_name: { type: string, description: Alleen in het overzicht van de organisatie. }
+        category:
+          type: string
+          enum: [activiteit, orientatie, herinnering, gezelschap, praktisch, gezondheid, onrust, begeleider, technisch, overig]
+        label: { type: string, examples: ["Praktisch: borden"] }
+        keywords: { type: array, items: { type: string }, description: Leesbare kernwoorden. }
+        occurrences: { type: integer, description: Keren binnen het venster bij de laatste analyse. }
+        recent_count: { type: integer, description: Keren in de tweede helft van het venster. }
+        previous_count: { type: integer, description: Keren in de eerste helft van het venster. }
+        trend: { type: string, enum: [stijgend, dalend, gelijk] }
+        status: { type: string, enum: [actief, afgenomen] }
+        is_new: { type: boolean, description: In de laatste 7 dagen ontdekt. }
+        first_seen_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
+        detected_at: { type: string, format: date-time }
+        analysed_at: { type: string, format: date-time }
+        examples: { type: array, items: { type: string }, description: "Hooguit drie korte voorbeelden, zonder namen." }
+        sources:
+          type: object
+          description: Aantal teksten per bron.
+          properties:
+            gesprek: { type: integer }
+            hulpvraag: { type: integer }
+        window_days: { type: integer }
+        min_count: { type: integer }
+        suggestion_state: { type: string, enum: [nieuw, bezig, klaar, budget_bereikt] }
+        suggestions: { type: array, items: { $ref: "#/components/schemas/PatternSuggestion" } }
+    PatternList:
+      type: object
+      required: [items, settings]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Pattern" } }
+        settings: { $ref: "#/components/schemas/PatternSettings" }
+    PatternAnalysis:
+      type: object
+      required: [analysed_clients, new_patterns, updated_patterns, decreased_patterns, suggestions_created, pending_suggestions, budget_exceeded]
+      properties:
+        analysed_clients: { type: integer }
+        new_patterns: { type: integer }
+        updated_patterns: { type: integer }
+        decreased_patterns: { type: integer }
+        suggestions_created: { type: integer }
+        pending_suggestions: { type: integer, description: Patronen die nog op suggesties wachten. }
+        budget_exceeded: { type: boolean, description: "Het AI-budget is bereikt: alleen patronen, geen nieuwe suggesties." }
     TrendToolCall:
       type: object
       required: [tool, arguments]
@@ -3204,7 +3469,7 @@ components:
         exceeded: { type: boolean }
         usd_eur_rate: { type: number }
         message: { type: string, description: "Waarschuwing voor de web-app als het budget bereikt is" }
-        paused_features: { type: array, items: { type: string, enum: [trends_vraag, trends_overzicht] } }
+        paused_features: { type: array, items: { type: string, enum: [trends_vraag, trends_overzicht, trends_suggestie] } }
         help_button: { type: string }
     AiModel:
       type: object

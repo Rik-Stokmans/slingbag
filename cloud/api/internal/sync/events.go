@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -24,6 +25,12 @@ const (
 // TypeSummary is het gebeurtenistype van een gesprekssamenvatting.
 const TypeSummary = "gesprek_samenvatting"
 
+// TypeHelpRequest is het gebeurtenistype van een hulpvraag (docs/protocol.md 6.5).
+const TypeHelpRequest = "hulpvraag"
+
+// MaxHelpReason is de langste reden van een hulpvraag.
+const MaxHelpReason = 200
+
 var (
 	typePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 	uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -33,6 +40,9 @@ var (
 		"onrust", "begeleider", "technisch", "overig"}
 	SummaryOutcomes = []string{"opgelost", "activiteit_gestart", "begeleider_ingeschakeld", "doorverwezen_noodplan",
 		"afgebroken", "niet_begrepen", "technische_fout"}
+
+	// HelpRequestOutcomes volgen docs/protocol.md 6.5 (null = onbekend).
+	HelpRequestOutcomes = []string{"begeleider_gemeld", "bericht_klaargezet"}
 )
 
 // Summary is de gestructureerde samenvatting van één hulpknopgesprek. Er zijn bewust geen
@@ -48,17 +58,29 @@ type ConversationSummary struct {
 	Text              string `json:"text"`
 }
 
+// HelpRequest is een hulpvraag: het moment waarop de hulpknop een mens inschakelde. Alleen een
+// categorie, een korte reden zonder namen, spoed, de uitkomst en het tijdstip; onbekende velden
+// worden geweigerd.
+type HelpRequest struct {
+	Category    string  `json:"category"`
+	Reason      string  `json:"reason"`
+	Urgent      bool    `json:"urgent"`
+	Outcome     *string `json:"outcome"`
+	RequestedAt string  `json:"requested_at"`
+}
+
 // Event is één gebeurtenis uit het logboek van de Pi.
 type Event struct {
-	Seq      int64                `json:"seq"`
-	TS       string               `json:"ts"`
-	Type     string               `json:"type"`
-	Session  string               `json:"session"`
-	State    string               `json:"state"`
-	Activity string               `json:"activity"`
-	Step     *int32               `json:"step"`
-	Detail   string               `json:"detail"`
-	Summary  *ConversationSummary `json:"summary,omitempty"`
+	Seq         int64                `json:"seq"`
+	TS          string               `json:"ts"`
+	Type        string               `json:"type"`
+	Session     string               `json:"session"`
+	State       string               `json:"state"`
+	Activity    string               `json:"activity"`
+	Step        *int32               `json:"step"`
+	Detail      string               `json:"detail"`
+	Summary     *ConversationSummary `json:"summary,omitempty"`
+	HelpRequest *HelpRequest         `json:"help_request,omitempty"`
 }
 
 // EventBatch is de body van POST /v1/device/events en de relay-route.
@@ -149,6 +171,33 @@ func (b EventBatch) Validate() map[string]string {
 				fields[at("summary."+k)] = v
 			}
 		}
+		switch {
+		case e.Type == TypeHelpRequest && e.HelpRequest == nil:
+			fields[at("help_request")] = "Een hulpvraag heeft een help_request nodig."
+		case e.Type != TypeHelpRequest && e.HelpRequest != nil:
+			fields[at("help_request")] = "Alleen een hulpvraag heeft een help_request."
+		case e.HelpRequest != nil:
+			for k, v := range e.HelpRequest.validate() {
+				fields[at("help_request."+k)] = v
+			}
+		}
+	}
+	return fields
+}
+
+func (h HelpRequest) validate() map[string]string {
+	fields := map[string]string{}
+	if !slices.Contains(SummaryCategories, h.Category) {
+		fields["category"] = "Onbekende categorie."
+	}
+	if n := utf8.RuneCountInString(strings.TrimSpace(h.Reason)); n == 0 || n > MaxHelpReason {
+		fields["reason"] = fmt.Sprintf("1 tot %d tekens, zonder namen of telefoonnummers.", MaxHelpReason)
+	}
+	if h.Outcome != nil && !slices.Contains(HelpRequestOutcomes, *h.Outcome) {
+		fields["outcome"] = "Onbekende uitkomst."
+	}
+	if _, err := time.Parse(time.RFC3339, h.RequestedAt); err != nil {
+		fields["requested_at"] = "Gebruik een tijd met offset."
 	}
 	return fields
 }
@@ -233,6 +282,18 @@ func ingest(ctx context.Context, tx pgx.Tx, orgID, deviceID string, b EventBatch
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (device_id, seq) DO NOTHING`,
 			orgID, deviceID, clientID, e.Seq, started, sm.DurationS, sm.Category, sm.Outcome, sm.Urgent, sm.Turns,
 			sm.Misunderstandings, sm.Text); err != nil {
+			return BatchResult{}, err
+		}
+	}
+	for _, e := range b.Events {
+		if e.HelpRequest == nil || !accepted[e.Seq] {
+			continue
+		}
+		h := e.HelpRequest
+		at, _ := time.Parse(time.RFC3339, h.RequestedAt)
+		if _, err := tx.Exec(ctx, `INSERT INTO help_requests (org_id, device_id, client_id, seq, requested_at, category,
+			reason, urgent, outcome) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (device_id, seq) DO NOTHING`,
+			orgID, deviceID, clientID, e.Seq, at, h.Category, strings.TrimSpace(h.Reason), h.Urgent, h.Outcome); err != nil {
 			return BatchResult{}, err
 		}
 	}

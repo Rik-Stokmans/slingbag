@@ -54,9 +54,9 @@ from .client import CloudClient, CloudError, CloudHTTPError, CloudOffline, Devic
 from .canonical import DOMAINS
 from .identity import DeviceIdentity, SignatureError, TrustStore
 from .protocol import (MAX_BATCH_BYTES, MAX_BATCH_EVENTS, ProtocolError, check_claim_result, device_report,
-                       event_batch, local_iso, local_iso_from_text, logbook_event, merge_payload, pairing_claim,
-                       parse_utc, scrub_names, status_message, summary_event, verify_command, verify_event_ack,
-                       verify_package, verify_relay_token)
+                       event_batch, help_request_event, local_iso, local_iso_from_text, logbook_event, merge_payload,
+                       pairing_claim, parse_utc, scrub_names, status_message, summary_event, verify_command,
+                       verify_event_ack, verify_package, verify_relay_token)
 from .store import CloudStore, command_keep_s
 
 log = logging.getLogger(__name__)
@@ -247,6 +247,7 @@ class CloudSync:
             self._force_settings = False
             self.fetch_settings()
         self.collect_summaries()
+        self.collect_help_requests()
         self.push_events()
         self.push_transcripts()
         self._contact_ok()
@@ -507,6 +508,8 @@ class CloudSync:
             self.store.add_event(logbook_event(when, session, event, state, activity, step, detail))
             if event == "samenvatting_bewaard":
                 self.collect_summaries()
+            elif event in ("hulp_begeleider", "hulp_terugval"):
+                self.collect_help_requests()
         except Exception:  # het logboek mag nooit falen door de cloud
             log.exception("Gebeurtenis niet in de outbox gezet")
             return
@@ -553,6 +556,36 @@ class CloudSync:
                     added += 1
             if added:
                 self.store.set("samenvattingen_in_outbox", sorted(queued)[-500:])
+        return added
+
+    def collect_help_requests(self) -> int:
+        """Zet nieuwe hulpvragen als ``hulpvraag`` in de outbox (6.5).
+
+        Alleen de vaste velden (categorie, korte reden zonder namen, spoed, uitkomst, tijdstip); nooit
+        gesprekstekst. Hulpvragen van vóór het koppelen gaan niet mee. Een hulpvraag gaat één keer mee:
+        de outbox zelf zorgt dat hij aankomt.
+        """
+        pairing = self.store.pairing()
+        if not pairing:
+            return 0
+        with self._summary_lock:
+            queued = list(self.store.get("hulpvragen_in_outbox", []))
+            seen = set(queued)
+            since = datetime.fromisoformat(local_iso_from_text(pairing.get("gekoppeld_op", ""))).timestamp()
+            names = self._names()
+            added = 0
+            for item in self.service.memory.help_requests():
+                if item.get("id") in seen:
+                    continue
+                moment = datetime.fromisoformat(local_iso_from_text(item.get("tijdstip", ""))).timestamp()
+                if moment < since:
+                    continue
+                if self.store.add_event(help_request_event(item, *names), meta={"hulpvraag": item["id"]}):
+                    queued.append(item["id"])
+                    seen.add(item["id"])
+                    added += 1
+            if added:
+                self.store.set("hulpvragen_in_outbox", queued[-300:])
         return added
 
     def _acknowledged(self, ack_seq: int) -> None:

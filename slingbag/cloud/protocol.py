@@ -43,6 +43,11 @@ SUMMARY_OUTCOMES = ("opgelost", "activiteit_gestart", "begeleider_ingeschakeld",
                     "afgebroken", "niet_begrepen", "technische_fout")
 SUMMARY_TEXT_MAX = 300
 
+# Hulpvraag (6.5): een moment waarop de hulpknop een mens inschakelde.
+HELP_REQUEST_REASON_MAX = 200
+HELP_REQUEST_OUTCOMES = ("begeleider_gemeld", "bericht_klaargezet")
+_PHONE = re.compile(r"\+?\d[\d\s-]{7,}\d")  # zelfde patroon als prompts.clean_summary
+
 COMMANDS = ("volume", "hulp_begeleider", "profiel", "uitnodigen", "stop")
 HELP_KINDS = ("aanwijzing", "voorgedaan", "overgenomen")
 
@@ -416,6 +421,42 @@ def summary_event(item: dict, user_name: str = "", caretaker_name: str = "") -> 
             "duration_s": duration,
             "started_at": started,
             "text": text,
+        },
+    }
+
+
+def help_request_event(item: dict, user_name: str = "", caretaker_name: str = "") -> dict:
+    """Een hulpvraag uit ``MemoryStore`` als gebeurtenis ``hulpvraag`` (6.5).
+
+    Alleen de vaste velden; nooit gesprekstekst. Bekende namen worden "de gebruiker" en "de begeleider",
+    telefoonnummers "[nummer]". De uitkomst volgt uit of de begeleider bereikbaar was (onbekend = null).
+    """
+    category = item.get("categorie") if item.get("categorie") in SUMMARY_CATEGORIES else "begeleider"
+    reason = " ".join(str(item.get("reden") or "").split())
+    reason = _PHONE.sub("[nummer]", scrub_names(reason, user_name, caretaker_name))
+    if len(reason) > HELP_REQUEST_REASON_MAX:
+        reason = reason[:HELP_REQUEST_REASON_MAX - 1].rsplit(" ", 1)[0] + "…"
+    reachable = item.get("begeleider_bereikbaar")
+    outcome = None
+    if reachable is True:
+        outcome = "begeleider_gemeld"
+    elif reachable is False:
+        outcome = "bericht_klaargezet"
+    requested = local_iso_from_text(item.get("tijdstip") or "")
+    return {
+        "ts": requested,
+        "type": "hulpvraag",
+        "session": "",
+        "state": "hulpgesprek",
+        "activity": "",
+        "step": None,
+        "detail": "",
+        "help_request": {
+            "category": category,
+            "reason": reason or "Hulp gevraagd",
+            "urgent": item.get("spoed") is True,
+            "outcome": outcome,
+            "requested_at": requested,
         },
     }
 

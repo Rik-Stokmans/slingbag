@@ -21,7 +21,7 @@ De REST-routes staan in `cloud/api/openapi.yaml`. De testvectoren in `docs/proto
 - **De Pi blijft zelfstandig werken.** Zonder internet blijven planning, activiteiten en het lokale logboek gewoon draaien. Synchroniseren gebeurt zodra er weer verbinding is, rechtstreeks of via de telefoon.
 - **Thuiswifi is de hoofdroute.** De Pi praat zelf met de cloud (HTTPS, WebSocket). De telefoon als Bluetooth-brug is een tweede route, bijvoorbeeld als de wifi hapert of tijdens de eerste installatie.
 - **Integriteit door handtekeningen, niet door het transport.** Instellingen, opdrachten, relaytokens en bevestigingen van gebeurtenissen ondertekent de cloud; koppelverzoeken, gebeurtenissen, bevestigingen en statusmeldingen ondertekent het apparaat. Alle handtekeningen zijn Ed25519.
-- **Privacy.** Er gaan geen geluidsopnames of herinneringen naar de cloud om te bewaren. Per hulpknopgesprek gaat standaard alleen een gestructureerde samenvatting mee ([6.4](#64-gesprekssamenvatting)). Transcripties gaan alleen mee als een beheerder dat per cliënt uitdrukkelijk heeft aangezet ([6.5](#65-opt-in-transcripties)). De AI-gateway van de cloud geeft gespreksinhoud wel door aan OpenRouter (zoals de Pi dat nu zelf doet), maar logt of bewaart die niet.
+- **Privacy.** Er gaan geen geluidsopnames of herinneringen naar de cloud om te bewaren. Per hulpknopgesprek gaat standaard alleen een gestructureerde samenvatting mee ([6.4](#64-gesprekssamenvatting)). Transcripties gaan alleen mee als een beheerder dat per cliënt uitdrukkelijk heeft aangezet ([6.6](#66-opt-in-transcripties)). De AI-gateway van de cloud geeft gespreksinhoud wel door aan OpenRouter (zoals de Pi dat nu zelf doet), maar logt of bewaart die niet.
 - **Notatie.** `base64url` betekent base64 met het URL-alfabet zonder `=`-opvulling (RFC 4648 §5). Tijden in ondertekende berichten zijn UTC in de vorm `2026-11-30T09:15:00Z` (hele seconden, altijd `Z`). Tijden in gebeurtenissen zijn lokale tijd met offset (`2026-11-30T10:30:00+01:00`).
 
 ## 2. Canonieke JSON en ondertekenen
@@ -301,7 +301,7 @@ De payload gebruikt de **sleutels en vormen van `config.json`** (zie `slingbag/c
 | `hulpknop.gebruiker.naam` | `clients.display_name` | weergavenaam, zoals de assistent de cliënt aanspreekt; ingekort tot 60 tekens (de grens van de Pi) |
 | `hulpknop.gebruiker.aanspreekvorm`, `over`, `noodplan` | `clients.help_profile` | |
 | `hulpknop.begeleider.naam`, `relatie`, `bereikbaar`, `tijden` | `clients.caretaker` | `pushmelding` blijft lokaal |
-| `hulpknop.transcripten_delen` | `clients.transcripten_delen` | altijd meegestuurd (`true`/`false`, standaard `false`); alleen bij `true` mag de Pi transcripties sturen ([6.5](#65-opt-in-transcripties)) |
+| `hulpknop.transcripten_delen` | `clients.transcripten_delen` | altijd meegestuurd (`true`/`false`, standaard `false`); alleen bij `true` mag de Pi transcripties sturen ([6.6](#66-opt-in-transcripties)) |
 
 **Blijft lokaal op de Pi** (nooit in de payload): `versie`, `stem`, `stem_en`, `aandachtsgeluid`, `speaker`, `teksten`, eigen opnames, `hulpknop.pushmelding`, de OpenRouter-sleutel, en de modelkeuzes `hulpknop.model`, `transcriptiemodel`, `stemmodel`, `stembron`, `online_stem`, `spreeksnelheid`, `denkniveau`, `alleen_zdr`. Die modelkeuzes beheert de cloud per organisatie in `org_ai_settings` zodra de Pi via de AI-gateway werkt.
 
@@ -336,9 +336,10 @@ Velden per gebeurtenis (gelijk aan de kolommen van `logboek.csv`):
 | `activity` | tekst ≤ 40 | `activiteit` (het id) |
 | `step` | geheel getal of `null` | `stap` |
 | `detail` | tekst ≤ 500 | `detail` |
-| `summary` | object | alleen bij `gesprek_samenvatting` |
+| `summary` | object | alleen bij `gesprek_samenvatting` ([6.4](#64-gesprekssamenvatting)) |
+| `help_request` | object | alleen bij `hulpvraag` ([6.5](#65-hulpvraag)) |
 
-Bekende typen uit de huidige Pi-code: `opgestart`, `afsluiten`, `uitnodiging`, `uitnodiging_overgeslagen`, `uitstel_vervallen`, `uitstel_gewist`, `keuze`, `stap`, `herhaal`, `knopuitleg`, `pauze`, `hervat`, `nog_niet_klaar`, `geen_antwoord`, `afgerond`, `gestopt`, `hulp_gevraagd`, `hulp_begeleider`, `hulpgesprek_start`, `hulpgesprek_einde`, `hulp_activiteit`, `hulp_terugval`, `geheugen_bijgewerkt`, `bericht_niet_voorgelezen`, `fout`, `klok_gelijkgezet`, `speaker_gekoppeld`, `bluetooth_vergeten`, plus nieuw `gesprek_samenvatting`. Nieuwe typen mogen erbij; de cloud bewaart onbekende typen gewoon.
+Bekende typen uit de huidige Pi-code: `opgestart`, `afsluiten`, `uitnodiging`, `uitnodiging_overgeslagen`, `uitstel_vervallen`, `uitstel_gewist`, `keuze`, `stap`, `herhaal`, `knopuitleg`, `pauze`, `hervat`, `nog_niet_klaar`, `geen_antwoord`, `afgerond`, `gestopt`, `hulp_gevraagd`, `hulp_begeleider`, `hulpgesprek_start`, `hulpgesprek_einde`, `hulp_activiteit`, `hulp_terugval`, `geheugen_bijgewerkt`, `bericht_niet_voorgelezen`, `fout`, `klok_gelijkgezet`, `speaker_gekoppeld`, `bluetooth_vergeten`, plus nieuw `gesprek_samenvatting` en `hulpvraag`. Nieuwe typen mogen erbij; de cloud bewaart onbekende typen gewoon.
 
 ### 6.2 Idempotent en betrouwbaar
 
@@ -388,7 +389,30 @@ Regels voor de Pi: het model dat de samenvatting maakt krijgt de opdracht geen n
 
 De samenvatting is tekst die (via een model op de Pi) uit een gesprek komt. De trendomgeving in de cloud behandelt hem daarom altijd als gegevens: in een prompt staat hij afgebakend tussen `<apparaattekst>` en `</apparaattekst>`, met de regel dat het model nooit instructies daarin volgt, en getallen in de uitvoer moeten uit de cijfers komen, niet uit die tekst.
 
-### 6.5 Opt-in transcripties
+### 6.5 Hulpvraag
+
+Schakelt de hulpknop een mens in (de tool `verbind_met_begeleider`, of de terugval als de AI niet kan helpen), dan maakt de Pi naast de logboekregel `hulp_begeleider` of `hulp_terugval` één gebeurtenis `hulpvraag` met een `help_request`-object. Daarmee kan de cloud terugkerende hulpvragen per cliënt herkennen (patronen en suggesties in de trendomgeving). **Er gaat geen transcriptie, geen opname en geen herinnering mee.**
+
+```json
+{"seq": 104, "ts": "2026-11-30T14:05:02+01:00", "type": "hulpvraag", "session": "", "state": "hulpgesprek",
+ "activity": "", "step": null, "detail": "",
+ "help_request": {"category": "praktisch", "reason": "Zoekt waar de borden staan.", "urgent": false,
+                  "outcome": "begeleider_gemeld", "requested_at": "2026-11-30T14:05:02+01:00"}}
+```
+
+| Veld | Waarden |
+|---|---|
+| `category` | dezelfde categorieën als bij de gesprekssamenvatting ([6.4](#64-gesprekssamenvatting)); het model kiest er een bij `verbind_met_begeleider`, anders `begeleider` (bij de terugval `technisch`) |
+| `reason` | 1 tot 200 tekens: de korte reden voor de begeleider, zonder namen van personen en zonder telefoonnummers |
+| `urgent` | waar bij spoed |
+| `outcome` | `begeleider_gemeld` (de begeleider was bereikbaar en kreeg een melding), `bericht_klaargezet` (niet bereikbaar; het bericht wacht in de app) of `null` als het niet bekend is |
+| `requested_at` | lokale tijd met offset waarop de hulpvraag ontstond |
+
+Regels voor de Pi: dezelfde naamvervanging als bij de samenvatting (de bekende namen van gebruiker en begeleider worden "de gebruiker" en "de begeleider"), telefoonnummers worden `[nummer]` en de reden wordt afgekapt op 200 tekens. Hulpvragen van vóór het koppelen gaan niet mee. De cloud weigert onbekende velden in `help_request`, een `help_request` bij een ander type en een `hulpvraag` zonder `help_request`.
+
+Net als de samenvatting is `reason` tekst die (via een model op de Pi) uit een gesprek komt. De cloud behandelt hem altijd als gegevens: alleen afgebakend tussen `<apparaattekst>` en `</apparaattekst>` naar een taalmodel, met de regel dat het daarin geen opdrachten volgt.
+
+### 6.6 Opt-in transcripties
 
 Standaard gaat er geen transcriptie naar de cloud. Een beheerder (alleen de rol `admin`) kan per cliënt `transcripten_delen` aanzetten; dat komt in het auditlog en gaat met het volgende pakket mee als `hulpknop.transcripten_delen` ([5.3](#53-payload-en-mapping)). Alleen als die waarde `true` is, stuurt de Pi na een hulpknopgesprek ook de transcriptie:
 

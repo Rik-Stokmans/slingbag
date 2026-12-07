@@ -83,7 +83,7 @@ func TestBudgetStatusAndHelpButtonNeverBlocked(t *testing.T) {
 	w.addUsage(t, w.org, 0.6, now)
 	st = w.budgetStatus(t, auth.RoleAdmin)
 	// 0,5 + 0,6 dollar plus het gesprek hierboven (0,0068 dollar), maal 0,92.
-	if !st.Exceeded || *st.SpentEUR != 1.02 || len(st.Paused) != 2 || st.Message == "" || st.HelpButton == "" {
+	if !st.Exceeded || *st.SpentEUR != 1.02 || len(st.Paused) != 3 || st.Message == "" || st.HelpButton == "" {
 		t.Fatalf("over het budget: %+v", st)
 	}
 	// Andere medewerkers zien dat het budget bereikt is, maar niet de bedragen.

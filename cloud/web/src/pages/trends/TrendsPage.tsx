@@ -10,6 +10,7 @@ import { Badge, Field, LoadGate, PageHeader, Section } from "../../components/ui
 import { formatDate, formatDayMonth, formatNumber } from "../../lib/format";
 import { sumSeries } from "../../lib/trends";
 import { Digests } from "./Digests";
+import { OrgPatterns } from "./Patterns";
 import { QuestionBox } from "./QuestionBox";
 import { TrendCharts, TrendStats } from "./TrendCharts";
 
@@ -151,6 +152,7 @@ function OrganisationTrends({ range, location, onPick }: { range: Range; locatio
           {(data) => <ClientTable rows={data.clients} onPick={onPick} />}
         </LoadGate>
       </Section>
+      <OrgPatterns />
       <QuestionBox clientId={null} />
     </>
   );

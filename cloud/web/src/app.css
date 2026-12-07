@@ -830,6 +830,88 @@ pre.code {
   gap: 0.6rem;
 }
 
+/* Patronen en suggesties */
+.pattern {
+  border: 1px solid var(--border, #d6d9de);
+  border-radius: 0.5rem;
+  padding: 0.8rem 1rem;
+}
+
+.pattern h3 {
+  margin: 0 0 0.3rem;
+  font-size: 1.05rem;
+}
+
+.pattern h4,
+.digest-patterns h4 {
+  margin: 0.8rem 0 0.3rem;
+  font-size: 0.95rem;
+}
+
+.pattern-meta {
+  margin: 0.2rem 0;
+}
+
+.pattern-examples ul {
+  margin: 0;
+  padding-left: 1.2rem;
+}
+
+.suggestions {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.suggestion {
+  border-left: 3px solid var(--info-text, #1d4ed8);
+  padding-left: 0.7rem;
+}
+
+.suggestion p {
+  margin: 0.2rem 0;
+}
+
+.suggestion-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.3rem;
+}
+
+.suggestion-actions input {
+  flex: 1 1 12rem;
+  min-width: 10rem;
+}
+
+.effect {
+  background: var(--info-bg);
+  border-radius: 0.4rem;
+  padding: 0.5rem 0.8rem;
+  margin-top: 0.4rem;
+}
+
+.effect h5 {
+  margin: 0 0 0.3rem;
+  font-size: 0.9rem;
+}
+
+.effect dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: start;
+  gap: 0.1rem 1rem;
+  margin: 0;
+}
+
+.effect dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
 .examples {
   display: flex;
   flex-wrap: wrap;

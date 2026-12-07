@@ -722,11 +722,70 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
         check(status == 404, f"andere organisatie kreeg {status} op dit apparaat")
     do("Trends tonen het gebruik, de vraagbox antwoordt (nep-model) en een andere organisatie krijgt 404", trends)
 
+    # 11a. Patronen: drie keer "waar staan de borden" wordt een patroon met suggesties -------------
+    def patterns():
+        before = len(pi.call("GET", "/api/hulp/hulpvragen")[1] or [])
+        for _ in range(3):
+            help_conversation(pi, ai_requests, "Waar staan de borden?")
+        _, local = pi.call("GET", "/api/hulp/hulpvragen")
+        check(len(local) >= before + 3, f"hulpvragen op de slingbag: {len(local)} (was {before})")
+        pi.call("POST", "/api/cloud/sync")
+
+        def arrived():
+            pi.call("POST", "/api/cloud/sync", expect=None)
+            _, ev = api.call("GET", f"/v1/devices/{ctx['device']}/events?type=hulpvraag&limit=50", token=ctx["staff"])
+            items = [e for e in ev["items"] if (e.get("help_request") or {}).get("category") == "praktisch"]
+            return items if len(items) >= 3 else None
+        items = wait_until(arrived, 40, "drie hulpvragen in de cloud", interval=1)
+        text = json.dumps(items)
+        check("Jansen" not in text and "borden" in text, f"hulpvraag in de cloud (naam vervangen?): {items[0]}")
+        check(set(items[0]["help_request"]) <= {"category", "reason", "urgent", "outcome", "requested_at"},
+              f"onverwachte velden in help_request: {items[0]['help_request']}")
+        # Alleen-lezen mag niet analyseren; een begeleider wel.
+        status, _ = api.call("POST", "/v1/trends/patterns/analyse", {"client_id": ctx["client"]}, token=ctx["reader"], expect=None)
+        check(status == 403, f"alleen-lezen analyseerde patronen ({status})")
+        _, res = api.call("POST", "/v1/trends/patterns/analyse", {"client_id": ctx["client"]}, token=ctx["staff"])
+        check(res["new_patterns"] >= 1 and res["suggestions_created"] >= 1 and not res["budget_exceeded"], f"analyse: {res}")
+        _, lst = api.call("GET", f"/v1/trends/clients/{ctx['client']}/patterns", token=ctx["reader"])
+        plates = [p for p in lst["items"] if "borden" in p["keywords"]]
+        check(plates, f"geen patroon over de borden: {lst}")
+        p = plates[0]
+        check(p["category"] == "praktisch" and p["occurrences"] >= 3 and p["is_new"] and p["status"] == "actief", f"patroon: {p}")
+        check("Jansen" not in json.dumps(p), f"naam in het patroon: {p}")
+        check(1 <= len(p["suggestions"]) <= 3 and p["suggestions"][0]["source"] == "ai", f"suggesties: {p['suggestions']}")
+        check(any(r["model"] for r in ai_requests() if not r["stream"]), "geen modelaanroep voor de suggesties")
+        _, usage = api.call("GET", "/v1/ai/usage?group_by=doel", token=ctx["admin"])
+        check(any(row["key"] == "trends_suggestie" for row in usage["rows"]), f"kosten van suggesties niet gelogd: {usage}")
+        # Gedaan markeren: alleen-lezen niet, de begeleider wel; de datum wordt vastgelegd.
+        sid = p["suggestions"][0]["id"]
+        status, _ = api.call("POST", f"/v1/trends/suggestions/{sid}/feedback", {"status": "gedaan"}, token=ctx["reader"], expect=None)
+        check(status == 403, f"alleen-lezen markeerde een suggestie ({status})")
+        _, s = api.call("POST", f"/v1/trends/suggestions/{sid}/feedback",
+                        {"status": "gedaan", "note": "Foto op de kastdeur geplakt."}, token=ctx["staff"])
+        check(s["status"] == "gedaan" and s["done_at"] and s["note"] == "Foto op de kastdeur geplakt.", f"gedaan: {s}")
+        check(s.get("effect") and s["effect"]["before"] >= 3 and s["effect"]["change"] == "te_vroeg", f"vóór en na: {s}")
+        _, lst = api.call("GET", "/v1/trends/patterns", token=ctx["reader"])
+        mine = [x for x in lst["items"] if x["id"] == p["id"]]
+        check(mine and mine[0]["suggestions"][0]["status"] == "gedaan" and mine[0]["client_name"] == CLIENT_NAME,
+              f"organisatieoverzicht: {lst}")
+        _, audit = api.call("GET", "/v1/audit-log?limit=200", token=ctx["admin"])
+        actions = {a["action"] for a in audit["items"]}
+        check({"client.patterns_viewed", "pattern.analysed", "pattern_suggestion.feedback", "pattern.list_viewed"} <= actions,
+              f"auditregels voor patronen ontbreken: {sorted(actions)}")
+        # Een andere organisatie ziet de patronen niet.
+        _, other = api.call("POST", "/v1/auth/dev/login", {"email": "x@ander.example", "org_slug": "andere-zorg", "role": "admin"})
+        status, _ = api.call("GET", f"/v1/trends/clients/{ctx['client']}/patterns", token=other["token"], expect=None)
+        check(status == 404, f"andere organisatie kreeg {status} op de patronen van deze cliënt")
+        status, _ = api.call("POST", f"/v1/trends/suggestions/{sid}/feedback", {"status": "niet_nuttig"}, token=other["token"], expect=None)
+        check(status == 404, f"andere organisatie kreeg {status} op een suggestie van deze cliënt")
+    do("Patronen: drie hulpvragen 'waar staan de borden' worden een patroon met suggesties (zonder naam), "
+       "gedaan markeren legt de datum vast; alleen-lezen en een andere organisatie mogen niets", patterns)
+
     # 11b. AI-budget op: alleen de vraagbox en de weekoverzichten stoppen, de hulpknop niet -----------
     def budget():
         api.call("PUT", "/v1/ai/settings", {"monthly_budget_eur": 0}, token=ctx["admin"])
         _, b = api.call("GET", "/v1/ai/budget", token=ctx["admin"])
-        check(b["exceeded"] is True and set(b["paused_features"]) == {"trends_vraag", "trends_overzicht"}, f"budget: {b}")
+        check(b["exceeded"] is True and set(b["paused_features"]) == {"trends_vraag", "trends_overzicht", "trends_suggestie"}, f"budget: {b}")
         check(b.get("spent_eur") is not None and b.get("message"), f"admin ziet geen bedrag of waarschuwing: {b}")
         _, b = api.call("GET", "/v1/ai/budget", token=ctx["reader"])
         check(b["exceeded"] is True and b.get("spent_eur") is None, f"budget voor alleen-lezen: {b}")

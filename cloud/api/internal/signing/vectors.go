@@ -324,7 +324,9 @@ func BuildTestVectors() (TestVectors, error) {
 		`{"seq":101,"ts":"2026-11-30T10:30:00+01:00","type":"uitnodiging","session":"s-8f2a","state":"uitnodiging","activity":"koffie","step":null,"detail":"bron: planning; profiel standaard"},` +
 		`{"seq":102,"ts":"2026-11-30T10:30:20+01:00","type":"keuze","session":"s-8f2a","state":"keuze","activity":"koffie","step":null,"detail":"beginnen"},` +
 		`{"seq":103,"ts":"2026-11-30T14:02:11+01:00","type":"gesprek_samenvatting","session":"","state":"rust","activity":"","step":null,"detail":"",` +
-		`"summary":{"category":"orientatie","outcome":"opgelost","urgent":false,"turns":4,"misunderstandings":1,"duration_s":95,"started_at":"2026-11-30T14:00:36+01:00","text":"Vroeg welke dag het is en of er vandaag bezoek komt."}}` +
+		`"summary":{"category":"orientatie","outcome":"opgelost","urgent":false,"turns":4,"misunderstandings":1,"duration_s":95,"started_at":"2026-11-30T14:00:36+01:00","text":"Vroeg welke dag het is en of er vandaag bezoek komt."}},` +
+		`{"seq":104,"ts":"2026-11-30T14:05:02+01:00","type":"hulpvraag","session":"","state":"hulpgesprek","activity":"","step":null,"detail":"",` +
+		`"help_request":{"category":"praktisch","reason":"Zoekt waar de borden staan.","urgent":false,"outcome":"begeleider_gemeld","requested_at":"2026-11-30T14:05:02+01:00"}}` +
 		`]}`)
 	batchSig, err := SignEventBatch(device, batch)
 	if err != nil {

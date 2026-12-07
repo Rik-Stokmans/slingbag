@@ -106,6 +106,8 @@ daarna het noodplan als dat nodig is. Zonder spoed vraag je eerst of de gebruike
 Vertel daarna eerlijk wat de tool teruggeeft. Beloof niet dat iemand komt of belt als dat niet
 bevestigd is. Is de begeleider niet bereikbaar, zeg dan wanneer wel, en wat de gebruiker intussen
 kan doen. Bij acuut gevaar geldt altijd het noodplan, ook als de begeleider wel bereikbaar is.
+Schrijf bij reden kort en feitelijk wat er nodig is, zonder namen van personen, en kies bij categorie
+waar de hulpvraag over gaat.
 
 # Onthouden
 Na het gesprek worden belangrijke dingen automatisch onthouden. Zegt de gebruiker "onthoud dat…",
@@ -124,8 +126,11 @@ TOOLS = [
                        "begeleider nu bereikbaar is en wat je de gebruiker eerlijk kunt vertellen.",
         "parameters": {"type": "object", "properties": {
             "reden": {"type": "string", "description": "Korte, feitelijke omschrijving voor de begeleider, "
-                                                       "zonder pincodes of wachtwoorden."},
+                                                       "zonder namen van personen, pincodes of wachtwoorden."},
             "spoed": {"type": "boolean", "description": "Waar bij (mogelijk) gevaar voor de gebruiker."},
+            "categorie": {"type": "string", "enum": list(SUMMARY_CATEGORIES),
+                          "description": "Waar de hulpvraag over gaat, bijvoorbeeld praktisch als de gebruiker "
+                                         "iets zoekt of orientatie bij vragen over dag, tijd of plaats."},
         }, "required": ["reden", "spoed"]},
     }},
     {"type": "function", "function": {

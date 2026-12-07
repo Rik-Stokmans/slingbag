@@ -41,7 +41,7 @@ describe("AI-budget", () => {
     const banner = await screen.findByRole("status", { name: "AI-budget op" });
     expect(banner).toHaveTextContent("Het AI-budget van deze maand is op.");
     expect(banner).toHaveTextContent("€ 25,40 van € 25,00");
-    expect(banner).toHaveTextContent("De vraagbox bij Trends en de automatische weekoverzichten staan stil");
+    expect(banner).toHaveTextContent("De vraagbox bij Trends, de automatische weekoverzichten en nieuwe suggesties bij patronen staan stil");
     expect(banner).toHaveTextContent("De hulpknop op de slingbags werkt gewoon door.");
     expect(within(banner).getByRole("link", { name: "Budget bekijken of aanpassen" })).toHaveAttribute("href", "/organisatie#ai-instellingen");
   });

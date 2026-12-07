@@ -34,7 +34,9 @@
 // Gebeurtenissen:
 //   - Streng gelezen (onbekende velden, ook in summary, worden geweigerd), hooguit 500 per batch
 //     en 256 KiB. INSERT … ON CONFLICT (device_id, seq) DO NOTHING; ack_seq is de hoogste seq
-//     zonder gat. gesprek_samenvatting gaat ook naar conversation_summaries.
+//     zonder gat. gesprek_samenvatting gaat ook naar conversation_summaries, hulpvraag (met
+//     help_request: categorie, korte reden zonder namen, spoed, uitkomst, tijdstip) naar
+//     help_requests.
 //   - Bevestigingen van pakketten zijn ondertekende apparaatrapporten (settings_result), ook
 //     rechtstreeks. Relay-routes en het relaytoken zijn alleen voor admin en begeleider.
 //   - Een batch met een dubbele seq wordt helemaal geweigerd (422).

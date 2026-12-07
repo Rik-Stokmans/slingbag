@@ -6,6 +6,7 @@ import type { Identity, Schemas } from "../api/client";
 import { normalizePairingCode } from "../bluetooth/protocol";
 import { addDays, db, mondayOf, newId } from "./db";
 import { mockLive } from "./live";
+import { mockEffect } from "./patterns";
 import { bucketSeries, computeSeries, inRange, sumSeries } from "./trends";
 
 type S = Schemas;
@@ -316,9 +317,9 @@ function budgetStatus(admin = true): S["AiBudgetStatus"] {
     spent_usd: admin ? Math.round((spent / 0.92) * 100) / 100 : null,
     usd_eur_rate: 0.92,
     exceeded,
-    paused_features: exceeded ? ["trends_vraag", "trends_overzicht"] : [],
+    paused_features: exceeded ? ["trends_vraag", "trends_overzicht", "trends_suggestie"] : [],
     help_button: "De hulpknop werkt altijd door, ook als het budget bereikt is.",
-    ...(exceeded ? { message: "Het AI-budget van deze maand is bereikt. De vraagbox en de automatische weekoverzichten staan stil." } : {}),
+    ...(exceeded ? { message: "Het AI-budget van deze maand is bereikt. De vraagbox, de automatische weekoverzichten en nieuwe suggesties bij patronen staan stil." } : {}),
   };
 }
 
@@ -1223,6 +1224,80 @@ export const handlers = [
       }
       mockLive.emit({ t: "command_result", device_id: params.deviceId!, cmd_id: b.cmd_id, result: b.result, ...(b.message ? { message: b.message } : {}) });
       return noContent();
+    }),
+  ),
+
+  // ---------------------------------------------------------------- patronen en suggesties
+  http.get(
+    `${API}/trends/patterns/settings`,
+    route("lezen", () => HttpResponse.json(db.patternSettings satisfies S["PatternSettings"])),
+  ),
+  http.put(
+    `${API}/trends/patterns/settings`,
+    route("admin", async ({ me, body }) => {
+      const b = (await body()) as Partial<S["PatternSettings"]>;
+      const fields: Record<string, string> = {};
+      if (!Number.isInteger(b.min_count) || b.min_count! < 2 || b.min_count! > 20) fields.min_count = "Kies 2 tot en met 20 keer.";
+      if (!Number.isInteger(b.window_days) || b.window_days! < 7 || b.window_days! > 90) fields.window_days = "Kies 7 tot en met 90 dagen.";
+      if (Object.keys(fields).length) return invalid(fields);
+      db.patternSettings = { min_count: b.min_count!, window_days: b.window_days! };
+      audit(me, "pattern_settings.updated", "organisation", db.org.id, { ...db.patternSettings });
+      return HttpResponse.json(db.patternSettings);
+    }),
+  ),
+  http.get(
+    `${API}/trends/patterns`,
+    route("lezen", ({ request, me }) => {
+      const status = new URL(request.url).searchParams.get("status") ?? "actief";
+      const items = db.patterns
+        .filter((p) => status === "alle" || p.status === status)
+        .map((p) => ({ ...p, client_name: db.clients.find((c) => c.id === p.client_id)?.display_name ?? p.client_code }));
+      audit(me, "pattern.list_viewed", "organisation", db.org.id, { count: items.length });
+      return HttpResponse.json({ items, settings: db.patternSettings } satisfies S["PatternList"]);
+    }),
+  ),
+  http.get(
+    `${API}/trends/clients/:clientId/patterns`,
+    route("lezen", ({ params, me }) => {
+      if (!db.clients.some((c) => c.id === params.clientId)) return notFound("Deze cliënt");
+      const items = db.patterns.filter((p) => p.client_id === params.clientId);
+      audit(me, "client.patterns_viewed", "client", params.clientId!, { count: items.length });
+      return HttpResponse.json({ items, settings: db.patternSettings } satisfies S["PatternList"]);
+    }),
+  ),
+  http.post(
+    `${API}/trends/patterns/analyse`,
+    route("wijzigen", ({ me }) => {
+      // De demo heeft geen echte gegevens om te groeperen: de bestaande patronen blijven staan.
+      audit(me, "pattern.analysed", "organisation", db.org.id, {});
+      return HttpResponse.json({
+        analysed_clients: db.clients.filter((c) => !c.archived_at).length,
+        new_patterns: 0,
+        updated_patterns: db.patterns.length,
+        decreased_patterns: 0,
+        suggestions_created: 0,
+        pending_suggestions: 0,
+        budget_exceeded: budgetStatus().exceeded,
+      } satisfies S["PatternAnalysis"]);
+    }),
+  ),
+  http.post(
+    `${API}/trends/suggestions/:suggestionId/feedback`,
+    route("wijzigen", async ({ params, me, body }) => {
+      const pattern = db.patterns.find((p) => p.suggestions.some((s) => s.id === params.suggestionId));
+      const suggestion = pattern?.suggestions.find((s) => s.id === params.suggestionId);
+      if (!pattern || !suggestion) return notFound("Deze suggestie");
+      const b = (await body()) as { status?: string; note?: string | null };
+      if (b.status !== "gedaan" && b.status !== "niet_nuttig") return invalid({ status: "Kies gedaan of niet_nuttig." });
+      const note = (b.note ?? "").trim();
+      if (note.length > 500) return invalid({ note: "Hooguit 500 tekens." });
+      const now = iso();
+      const doneAt = b.status === "gedaan" ? (suggestion.status === "gedaan" && suggestion.done_at ? suggestion.done_at : now) : null;
+      Object.assign(suggestion, { status: b.status, note: note || null, done_at: doneAt, acted_by: me.user_id, acted_at: now });
+      if (doneAt) suggestion.effect = mockEffect(doneAt, pattern.occurrences, 0, pattern.window_days);
+      else delete suggestion.effect;
+      audit(me, "pattern_suggestion.feedback", "pattern_suggestion", suggestion.id, { status: b.status, pattern_id: pattern.id });
+      return HttpResponse.json(suggestion satisfies S["PatternSuggestion"]);
     }),
   ),
 
