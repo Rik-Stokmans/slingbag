@@ -631,9 +631,11 @@ func (s *Service) listEvents(w http.ResponseWriter, r *http.Request) error {
 		}
 		rows, err := tx.Query(r.Context(), `SELECT e.seq, e.ts, e.type, e.session, e.state, e.activity, e.step, e.detail,
 				e.device_id::text, e.client_id::text, e.received_at, e.via,
-				cs.category, cs.outcome, cs.urgent, cs.turns, cs.misunderstandings, cs.duration_s, cs.started_at, cs.summary
+				cs.category, cs.outcome, cs.urgent, cs.turns, cs.misunderstandings, cs.duration_s, cs.started_at, cs.summary,
+				hr.category, hr.reason, hr.urgent, hr.outcome, hr.requested_at
 			FROM device_events e
 			LEFT JOIN conversation_summaries cs ON cs.device_id = e.device_id AND cs.seq = e.seq
+			LEFT JOIN help_requests hr ON hr.device_id = e.device_id AND hr.seq = e.seq
 			WHERE e.device_id = $1 AND ($2::timestamptz IS NULL OR e.ts >= $2) AND ($3::timestamptz IS NULL OR e.ts < $3)
 				AND ($4::bigint IS NULL OR e.seq < $4) AND ($5::text IS NULL OR e.type = $5)
 			ORDER BY e.seq DESC LIMIT $6`, deviceID, from, to, cursor, typ, limit+1)
@@ -648,9 +650,17 @@ func (s *Service) listEvents(w http.ResponseWriter, r *http.Request) error {
 			var urgent *bool
 			var turns, mis, dur *int
 			var started *time.Time
+			var hCat, hReason, hOutcome *string
+			var hUrgent *bool
+			var hAt *time.Time
 			if err := rows.Scan(&e.Seq, &ts, &e.Type, &e.Session, &e.State, &e.Activity, &e.Step, &e.Detail,
-				&e.DeviceID, &e.ClientID, &e.ReceivedAt, &e.Via, &cat, &out, &urgent, &turns, &mis, &dur, &started, &text); err != nil {
+				&e.DeviceID, &e.ClientID, &e.ReceivedAt, &e.Via, &cat, &out, &urgent, &turns, &mis, &dur, &started, &text,
+				&hCat, &hReason, &hUrgent, &hOutcome, &hAt); err != nil {
 				return err
+			}
+			if hCat != nil {
+				e.HelpRequest = &HelpRequest{Category: *hCat, Reason: *hReason, Urgent: *hUrgent, Outcome: hOutcome,
+					RequestedAt: hAt.Format(time.RFC3339)}
 			}
 			e.TS = ts.Format(time.RFC3339)
 			if cat != nil {

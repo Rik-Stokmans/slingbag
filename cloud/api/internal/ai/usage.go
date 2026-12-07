@@ -17,6 +17,7 @@ const (
 	PurposeFiller        = "vulzin"
 	PurposeTrendsDigest  = "trends_overzicht"
 	PurposeTrendsAsk     = "trends_vraag"
+	PurposeTrendsSuggest = "trends_suggestie"
 )
 
 // Statussen van een aanroep.

@@ -278,7 +278,7 @@ function BudgetStatus({ status }: { status: AiBudgetStatus }) {
   return (
     <p className={status.exceeded ? "warning" : "small"} role={status.exceeded ? "status" : undefined}>
       Deze maand uitgegeven: € {formatNumber(spent, 2)} van € {formatNumber(status.limit_eur, 2)}.
-      {status.exceeded && " Het budget is op: de vraagbox en de automatische weekoverzichten staan stil. De hulpknop werkt door."}
+      {status.exceeded && " Het budget is op: de vraagbox, de automatische weekoverzichten en nieuwe suggesties bij patronen staan stil. De hulpknop werkt door."}
     </p>
   );
 }

@@ -1287,6 +1287,117 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/trends/patterns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Patronen en suggesties van de hele organisatie
+         * @description Terugkerende onderwerpen per cliënt uit de gesprekssamenvattingen en hulpvragen, met de
+         *     suggesties voor de begeleider. Signalen, geen diagnoses. Elke keer bekijken komt in het
+         *     auditlog (`pattern.list_viewed`). Standaard alleen actieve patronen.
+         */
+        get: operations["listOrgPatterns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/trends/patterns/analyse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Patronen nu analyseren
+         * @description Admin en begeleider. Groepeert de samenvattingen en hulpvragen van het venster per cliënt
+         *     op onderwerp (categorie plus genormaliseerde kernwoorden, zonder AI) en werkt de patronen
+         *     bij. Een nieuw patroon krijgt 1 tot 3 suggesties: van het model (vaste prompt, tekst van het
+         *     apparaat afgebakend) of uit vaste regels per categorie als de AI niet beschikbaar is.
+         *     Medische onderwerpen krijgen alleen "Bespreek dit met het zorgteam of de huisarts.". Is het
+         *     AI-maandbudget bereikt, dan komt er alleen het patroon (`budget_exceeded`); de suggesties
+         *     volgen bij een latere analyse. De planner in de API doet dit ook elk uur.
+         */
+        post: operations["analysePatterns"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/trends/patterns/settings": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** Drempels voor patronen */
+        get: operations["getPatternSettings"];
+        /** Drempels voor patronen instellen (admin) */
+        put: operations["updatePatternSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/trends/clients/{clientId}/patterns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Patronen en suggesties van een cliënt
+         * @description Ook afgenomen patronen (voor de vergelijking vóór en na een uitgevoerde suggestie). Bekijken komt in het auditlog (`client.patterns_viewed`).
+         */
+        get: operations["listClientPatterns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/trends/suggestions/{suggestionId}/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Suggestie markeren als gedaan of niet nuttig
+         * @description Admin en begeleider. Bij `gedaan` legt de cloud de datum vast (nog eens gedaan houdt de
+         *     eerste datum), zodat de vergelijking vóór en na kan worden getoond. Komt in het auditlog
+         *     (`pattern_suggestion.feedback`).
+         */
+        post: operations["giveSuggestionFeedback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/device/ai/chat": {
         parameters: {
             query?: never;
@@ -2124,7 +2235,7 @@ export interface components {
             errors?: string[];
         };
         /**
-         * @description Gebeurtenis uit het logboek van de Pi, of gesprek_samenvatting.
+         * @description Gebeurtenis uit het logboek van de Pi, gesprek_samenvatting of hulpvraag.
          * @example uitnodiging
          * @example keuze
          * @example stap
@@ -2135,6 +2246,7 @@ export interface components {
          * @example hulp_begeleider
          * @example afgerond
          * @example gesprek_samenvatting
+         * @example hulpvraag
          */
         EventType: string;
         /** @description Gestructureerde samenvatting van één hulpknopgesprek. Nooit een transcriptie of namen. */
@@ -2152,6 +2264,24 @@ export interface components {
             /** @description Korte samenvatting zonder namen. */
             text: string;
         };
+        /**
+         * @description Een hulpvraag: het moment waarop de hulpknop een mens inschakelde (docs/protocol.md 6.5).
+         *     Alleen categorie, een korte reden zonder namen, spoed, uitkomst en tijdstip; nooit gesprekstekst.
+         */
+        HelpRequest: {
+            /** @enum {string} */
+            category: "activiteit" | "orientatie" | "herinnering" | "gezelschap" | "praktisch" | "gezondheid" | "onrust" | "begeleider" | "technisch" | "overig";
+            /** @description Korte reden zonder namen of telefoonnummers. */
+            reason: string;
+            urgent: boolean;
+            /**
+             * @description Null als het niet bekend is.
+             * @enum {string|null}
+             */
+            outcome?: "begeleider_gemeld" | "bericht_klaargezet" | null;
+            /** Format: date-time */
+            requested_at: string;
+        };
         Event: {
             /** @description Oplopend per apparaat, nooit hergebruikt. */
             seq: number;
@@ -2168,6 +2298,8 @@ export interface components {
             detail?: string;
             /** @description Alleen bij gesprek_samenvatting. */
             summary?: components["schemas"]["ConversationSummary"];
+            /** @description Alleen bij hulpvraag. */
+            help_request?: components["schemas"]["HelpRequest"];
         };
         EventBatch: {
             /** Format: uuid */
@@ -2479,6 +2611,145 @@ export interface components {
             error?: string | null;
             /** Format: date-time */
             created_at?: string;
+            /** @description Patronen die in deze week ontdekt zijn (vaste gegevens, niet van het model). */
+            new_patterns?: components["schemas"]["DigestPattern"][];
+            /** @description Openstaande suggesties bij actieve patronen van de cliënt. */
+            open_suggestions?: components["schemas"]["DigestSuggestion"][];
+        };
+        DigestPattern: {
+            /** Format: uuid */
+            pattern_id: string;
+            /** @example Praktisch: borden */
+            label: string;
+            occurrences: number;
+            /** @enum {string} */
+            trend: "stijgend" | "dalend" | "gelijk";
+        };
+        DigestSuggestion: {
+            /** Format: uuid */
+            suggestion_id: string;
+            /** Format: uuid */
+            pattern_id: string;
+            pattern_label: string;
+            text: string;
+        };
+        /** @description Een onderwerp is een patroon als het minstens min_count keer voorkwam binnen window_days dagen. */
+        PatternSettings: {
+            /** @default 3 */
+            min_count: number;
+            /** @default 14 */
+            window_days: number;
+        };
+        /**
+         * @description Hoe vaak het patroon voorkwam in de periode vóór "gedaan" (period_days lang) en sinds
+         *     "gedaan" (after_days, hooguit period_days). change vergelijkt het aantal per dag; korter
+         *     dan 3 dagen is te_vroeg.
+         */
+        SuggestionEffect: {
+            /** Format: date-time */
+            done_at: string;
+            period_days: number;
+            before: number;
+            after_days: number;
+            after: number;
+            /** @enum {string} */
+            change: "minder" | "meer" | "gelijk" | "te_vroeg";
+        };
+        /** @description Een praktische suggestie voor de begeleider. Een signaal, nooit een diagnose of medisch advies. */
+        PatternSuggestion: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            pattern_id: string;
+            /** @enum {string} */
+            kind: "label_foto" | "vaste_plek" | "herinnering" | "activiteit" | "zorgteam" | "overig";
+            text: string;
+            /**
+             * @description Van het model of uit de vaste regels per categorie.
+             * @enum {string}
+             */
+            source: "ai" | "regel";
+            /** @enum {string} */
+            status: "open" | "gedaan" | "niet_nuttig";
+            note: string | null;
+            /**
+             * Format: date-time
+             * @description Wanneer de suggestie als gedaan is gemarkeerd.
+             */
+            done_at: string | null;
+            /** Format: uuid */
+            acted_by: string | null;
+            /** Format: date-time */
+            acted_at: string | null;
+            /** Format: date-time */
+            created_at: string;
+            effect?: components["schemas"]["SuggestionEffect"];
+        };
+        /**
+         * @description Een terugkerend onderwerp bij één cliënt, uit gesprekssamenvattingen en hulpvragen
+         *     (categorie plus kernwoorden, zonder AI). Een signaal, geen diagnose.
+         */
+        Pattern: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            client_id: string;
+            client_code: string;
+            /** @description Alleen in het overzicht van de organisatie. */
+            client_name?: string;
+            /** @enum {string} */
+            category: "activiteit" | "orientatie" | "herinnering" | "gezelschap" | "praktisch" | "gezondheid" | "onrust" | "begeleider" | "technisch" | "overig";
+            /** @example Praktisch: borden */
+            label: string;
+            /** @description Leesbare kernwoorden. */
+            keywords: string[];
+            /** @description Keren binnen het venster bij de laatste analyse. */
+            occurrences: number;
+            /** @description Keren in de tweede helft van het venster. */
+            recent_count: number;
+            /** @description Keren in de eerste helft van het venster. */
+            previous_count: number;
+            /** @enum {string} */
+            trend: "stijgend" | "dalend" | "gelijk";
+            /** @enum {string} */
+            status: "actief" | "afgenomen";
+            /** @description In de laatste 7 dagen ontdekt. */
+            is_new: boolean;
+            /** Format: date-time */
+            first_seen_at: string;
+            /** Format: date-time */
+            last_seen_at: string;
+            /** Format: date-time */
+            detected_at: string;
+            /** Format: date-time */
+            analysed_at: string;
+            /** @description Hooguit drie korte voorbeelden, zonder namen. */
+            examples: string[];
+            /** @description Aantal teksten per bron. */
+            sources: {
+                gesprek?: number;
+                hulpvraag?: number;
+            };
+            window_days: number;
+            min_count: number;
+            /** @enum {string} */
+            suggestion_state: "nieuw" | "bezig" | "klaar" | "budget_bereikt";
+            suggestions: components["schemas"]["PatternSuggestion"][];
+        };
+        PatternList: {
+            items: components["schemas"]["Pattern"][];
+            settings: components["schemas"]["PatternSettings"];
+        };
+        PatternAnalysis: {
+            analysed_clients: number;
+            new_patterns: number;
+            updated_patterns: number;
+            decreased_patterns: number;
+            suggestions_created: number;
+            /** @description Patronen die nog op suggesties wachten. */
+            pending_suggestions: number;
+            /** @description Het AI-budget is bereikt: alleen patronen, geen nieuwe suggesties. */
+            budget_exceeded: boolean;
         };
         TrendToolCall: {
             /**
@@ -2606,7 +2877,7 @@ export interface components {
             usd_eur_rate: number;
             /** @description Waarschuwing voor de web-app als het budget bereikt is */
             message?: string;
-            paused_features: ("trends_vraag" | "trends_overzicht")[];
+            paused_features: ("trends_vraag" | "trends_overzicht" | "trends_suggestie")[];
             help_button?: string;
         };
         AiModel: {
@@ -5297,6 +5568,185 @@ export interface operations {
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             503: components["responses"]["Unavailable"];
+        };
+    };
+    listOrgPatterns: {
+        parameters: {
+            query?: {
+                status?: "actief" | "afgenomen" | "alle";
+            };
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Nieuwe patronen eerst, dan de meeste keren. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatternList"];
+                };
+            };
+            422: components["responses"]["Validation"];
+        };
+    };
+    analysePatterns: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: uuid
+                     * @description Optioneel alleen deze cliënt.
+                     */
+                    client_id?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Wat er veranderde. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatternAnalysis"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getPatternSettings: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description De drempels (standaard 3 keer in 14 dagen). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatternSettings"];
+                };
+            };
+        };
+    };
+    updatePatternSettings: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatternSettings"];
+            };
+        };
+        responses: {
+            /** @description Opgeslagen; geldt vanaf de volgende analyse. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatternSettings"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            422: components["responses"]["Validation"];
+        };
+    };
+    listClientPatterns: {
+        parameters: {
+            query?: {
+                status?: "actief" | "afgenomen" | "alle";
+            };
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path: {
+                clientId: components["parameters"]["ClientId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Nieuwe patronen eerst. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatternList"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+        };
+    };
+    giveSuggestionFeedback: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Kiest de organisatie als de medewerker lid is van meer organisaties. */
+                "X-Org-Id"?: components["parameters"]["OrgHeader"];
+            };
+            path: {
+                suggestionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    status: "gedaan" | "niet_nuttig";
+                    /** @description Optionele notitie. */
+                    note?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description De bijgewerkte suggestie, bij gedaan met de vergelijking. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatternSuggestion"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
         };
     };
     deviceAiChat: {

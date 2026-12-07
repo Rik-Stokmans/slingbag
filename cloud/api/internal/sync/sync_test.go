@@ -533,9 +533,106 @@ func TestVectorEventBatchAccepted(t *testing.T) {
 	var res sync.BatchResult
 	env.Do(t, "POST", "/v1/relay/devices/"+signing.TestDeviceID+"/events", env.Token(t, org, "begeleider"), []byte(vec.EventBatch.Message)).
 		Expect(t, http.StatusOK).JSON(t, &res)
-	// seq 101-103 zonder 1-100: allemaal opgeslagen, maar ack_seq blijft 0.
-	if ackless(t, env, signing.TestDeviceID, res) != (sync.BatchResult{Accepted: 3, AckSeq: 0}) {
+	// seq 101-104 zonder 1-100: allemaal opgeslagen, maar ack_seq blijft 0.
+	if ackless(t, env, signing.TestDeviceID, res) != (sync.BatchResult{Accepted: 4, AckSeq: 0}) {
 		t.Fatalf("vectorbatch: %+v", res)
+	}
+	// De hulpvraag (seq 104) staat ook in help_requests.
+	var cat, reason string
+	if err := env.DB.Admin.QueryRow(context.Background(), `SELECT category, reason FROM help_requests WHERE device_id = $1 AND seq = 104`,
+		signing.TestDeviceID).Scan(&cat, &reason); err != nil || cat != "praktisch" || reason != "Zoekt waar de borden staan." {
+		t.Fatalf("hulpvraag uit de vector: %v %s %s", err, cat, reason)
+	}
+}
+
+func helpEvent(seq int) map[string]any {
+	return map[string]any{"seq": seq, "ts": "2026-11-30T14:05:02+01:00", "type": "hulpvraag", "session": "",
+		"state": "hulpgesprek", "activity": "", "step": nil, "detail": "",
+		"help_request": map[string]any{"category": "praktisch", "reason": "Zoekt waar de borden staan.", "urgent": false,
+			"outcome": "begeleider_gemeld", "requested_at": "2026-11-30T14:05:02+01:00"}}
+}
+
+// Hulpvragen (docs/protocol.md 6.5): streng gelezen, opgeslagen in help_requests en zichtbaar in
+// de gebeurtenissen; nooit gesprekstekst.
+func TestHelpRequestEvents(t *testing.T) {
+	env := devicestest.New(t)
+	org := devicestest.SeedOrg(t, env.DB, "linde")
+	dev := env.Pair(t, org, devicestest.NewDeviceKey(t))
+	ctx := context.Background()
+
+	unknownOutcome := helpEvent(3)
+	delete(unknownOutcome["help_request"].(map[string]any), "outcome")
+	var res sync.BatchResult
+	env.Do(t, "POST", "/v1/device/events", dev.Token, eventBatch(dev.ID, ev(1, "hulp_begeleider"), helpEvent(2), unknownOutcome)).
+		Expect(t, http.StatusOK).JSON(t, &res)
+	if ackless(t, env, dev.ID, res) != (sync.BatchResult{Accepted: 3, AckSeq: 3}) {
+		t.Fatalf("batch: %+v", res)
+	}
+	var cat, reason, client string
+	var urgent bool
+	var outcome *string
+	if err := env.DB.Admin.QueryRow(ctx, `SELECT category, reason, urgent, outcome, client_id::text FROM help_requests
+		WHERE device_id = $1 AND seq = 2`, dev.ID).Scan(&cat, &reason, &urgent, &outcome, &client); err != nil ||
+		cat != "praktisch" || reason != "Zoekt waar de borden staan." || urgent || outcome == nil || *outcome != "begeleider_gemeld" ||
+		client != org.Client {
+		t.Fatalf("hulpvraag: %v %s %s %v %v %s", err, cat, reason, urgent, outcome, client)
+	}
+	if err := env.DB.Admin.QueryRow(ctx, `SELECT outcome FROM help_requests WHERE device_id = $1 AND seq = 3`, dev.ID).
+		Scan(&outcome); err != nil || outcome != nil {
+		t.Fatalf("hulpvraag zonder uitkomst: %v %v", err, outcome)
+	}
+	// Nog eens: niets dubbel.
+	env.Do(t, "POST", "/v1/device/events", dev.Token, eventBatch(dev.ID, helpEvent(2))).Expect(t, http.StatusOK)
+	var n int
+	_ = env.DB.Admin.QueryRow(ctx, `SELECT count(*) FROM help_requests WHERE device_id = $1`, dev.ID).Scan(&n)
+	if n != 2 {
+		t.Fatalf("%d hulpvragen, verwacht 2", n)
+	}
+
+	// Weigeren: transcriptie of ander onbekend veld, help_request bij een ander type, hulpvraag
+	// zonder help_request, lege of te lange reden, onbekende categorie of uitkomst, foute tijd.
+	reject := func(name string, e map[string]any) {
+		t.Helper()
+		rec := env.Do(t, "POST", "/v1/device/events", dev.Token, eventBatch(dev.ID, e))
+		if rec.Status != http.StatusUnprocessableEntity {
+			t.Fatalf("%s: %d %s", name, rec.Status, rec.Body)
+		}
+	}
+	hr := func(e map[string]any) map[string]any { return e["help_request"].(map[string]any) }
+	e := helpEvent(4)
+	hr(e)["transcript"] = "Gebruiker: waar zijn de borden?"
+	reject("transcriptie", e)
+	e = ev(4, "keuze")
+	e["help_request"] = hr(helpEvent(4))
+	reject("ander type", e)
+	e = helpEvent(4)
+	delete(e, "help_request")
+	reject("zonder help_request", e)
+	e = helpEvent(4)
+	hr(e)["reason"] = "  "
+	reject("lege reden", e)
+	e = helpEvent(4)
+	hr(e)["reason"] = strings.Repeat("é", 201)
+	reject("te lange reden", e)
+	e = helpEvent(4)
+	hr(e)["category"] = "keuken"
+	reject("categorie", e)
+	e = helpEvent(4)
+	hr(e)["outcome"] = "opgelost"
+	reject("uitkomst", e)
+	e = helpEvent(4)
+	hr(e)["requested_at"] = "2026-11-30 14:05"
+	reject("tijd", e)
+
+	// Medewerkers zien de hulpvraag bij de gebeurtenissen.
+	var events struct {
+		Items []sync.StoredEvent
+	}
+	env.Do(t, "GET", "/v1/devices/"+dev.ID+"/events?type=hulpvraag", env.Token(t, org, "alleen_lezen"), nil).
+		Expect(t, http.StatusOK).JSON(t, &events)
+	if len(events.Items) != 2 || events.Items[1].HelpRequest == nil || events.Items[1].HelpRequest.Reason != "Zoekt waar de borden staan." ||
+		events.Items[1].Summary != nil {
+		t.Fatalf("gebeurtenissen: %+v", events)
 	}
 }
 

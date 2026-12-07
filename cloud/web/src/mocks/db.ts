@@ -1,6 +1,7 @@
 // In-memory gegevens voor de nep-API (demomodus en tests). Alles is verzonnen voorbeelddata van een
 // fictieve organisatie; er gaat niets naar een server.
 import type { Schemas } from "../api/client";
+import { defaultPatternSettings, seedPatterns } from "./patterns";
 
 type S = Schemas;
 
@@ -54,6 +55,9 @@ export interface MockDb {
   pairingCodes: S["PairingCode"][];
   digests: S["Digest"][];
   questions: S["TrendQuestion"][];
+  /** Patronen per cliënt met suggesties (signalen, geen diagnoses). */
+  patterns: S["Pattern"][];
+  patternSettings: S["PatternSettings"];
   aiSettings: S["AiSettings"];
   /** AI-kosten van deze kalendermaand in euro (voor de budgetstatus). */
   aiSpentEur: number;
@@ -318,6 +322,8 @@ export function createSeed(): MockDb {
     pairingCodes: [],
     digests: [],
     questions: [],
+    patterns: [],
+    patternSettings: { ...defaultPatternSettings },
     aiSettings: {
       chat_model: "anthropic/claude-sonnet-5.5",
       memory_model: "anthropic/claude-sonnet-5.5",
@@ -431,6 +437,8 @@ export function createSeed(): MockDb {
     },
   );
 
+  db.patterns.push(...seedPatterns(ids, id));
+
   const monday = mondayOf(daysAgo(7));
   db.digests.push({
     id: newId(),
@@ -445,6 +453,10 @@ export function createSeed(): MockDb {
       { kind: "meer", text: "Meer hulpvragen in de avond dan de weken ervoor.", evidence: ["avond (19–22 uur): 9 gesprekken, vorige week 5"] },
       { kind: "aandacht", text: "Vaak dezelfde vraag over de dag en de tijd.", evidence: ["oriëntatie: 7 van de 16 gesprekken", "4 keer dezelfde dag herhaald"] },
       { kind: "positief", text: "Bij koffiezetten minder hulp van een begeleider nodig.", evidence: ["begeleiderhulp bij stap 2: 1 keer, vorige week 3"] },
+    ],
+    new_patterns: [{ pattern_id: id(200), label: "Praktisch: borden", occurrences: 4, trend: "stijgend" }],
+    open_suggestions: [
+      { suggestion_id: id(210), pattern_id: id(200), pattern_label: "Praktisch: borden", text: "Zet een label met een foto van borden op de kast waar de borden staan." },
     ],
     created_at: iso(daysAgo(6)),
   });

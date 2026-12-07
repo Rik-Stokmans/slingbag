@@ -39,6 +39,9 @@ type Digest struct {
 	PreviousFigures *Series   `json:"previous_figures,omitempty"`
 	Error           *string   `json:"error,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
+	// NewPatterns en OpenSuggestions komen uit de patronen (vaste gegevens, niet van het model).
+	NewPatterns     []DigestPattern    `json:"new_patterns"`
+	OpenSuggestions []DigestSuggestion `json:"open_suggestions"`
 }
 
 // Signal is één signaal in een weekoverzicht: geen diagnose, altijd met onderbouwing.
@@ -68,6 +71,8 @@ type digestContent struct {
 	Waarden                  map[string]float64 `json:"waarden,omitempty"`
 	VerworpenSignalen        int                `json:"verworpen_signalen,omitempty"`
 	Fout                     string             `json:"fout,omitempty"`
+	NieuwePatronen           []DigestPattern    `json:"nieuwe_patronen,omitempty"`
+	OpenSuggesties           []DigestSuggestion `json:"open_suggesties,omitempty"`
 }
 
 type storedSignal struct {
@@ -88,6 +93,9 @@ func (c digestContent) toDigest(d *Digest) {
 		d.Signals = append(d.Signals, Signal{Kind: sig.Soort, Text: sig.Tekst, Evidence: sig.Onderbouwing})
 	}
 	d.Figures, d.PreviousFigures = c.Cijfers, c.CijfersVorigePeriode
+	d.NewPatterns, d.OpenSuggestions = []DigestPattern{}, []DigestSuggestion{}
+	d.NewPatterns = append(d.NewPatterns, c.NieuwePatronen...)
+	d.OpenSuggestions = append(d.OpenSuggestions, c.OpenSuggesties...)
 	if c.Fout != "" {
 		f := c.Fout
 		d.Error = &f
@@ -514,6 +522,10 @@ func (s *Service) buildDigest(ctx context.Context, scope db.Scope, clientID stri
 			return err
 		}
 		if summaries, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		// Nieuwe patronen van deze week en openstaande suggesties: vaste gegevens in het overzicht.
+		if c.NieuwePatronen, c.OpenSuggesties, err = digestPatterns(ctx, tx, clientID, from, to); err != nil {
 			return err
 		}
 		settings, err = ai.LoadSettings(ctx, tx, s.AIDefaults)

@@ -305,6 +305,55 @@ def test_samenvatting_van_voor_het_koppelen_gaat_niet_mee(env):
     assert env.sync.collect_summaries() == 0
 
 
+def test_hulpvraag_gaat_een_keer_mee_zonder_gesprekstekst(env):
+    device_id = pair(env)
+    service = env.service
+    service.config_store.update(lambda c: (c["hulpknop"]["gebruiker"].update(naam="Ans"),
+                                           c["hulpknop"]["begeleider"].update(naam="Jan van der Berg")))
+    # Zoals de hulpknop een mens inschakelt (tool verbind_met_begeleider); het logboek zet hem in de outbox.
+    service.assistant.transcript = [{"rol": "gebruiker", "tekst": "Waar staan de borden? Geheime zin."}]
+    service.assistant._contact_caretaker("Ans zoekt waar de borden staan.", False, "praktisch")
+    env.sync.push_events()
+    events = list(env.cloud.events[device_id].values())
+    requests = [e for e in events if e["type"] == "hulpvraag"]
+    assert len(requests) == 1
+    request = requests[0]["help_request"]
+    assert request["category"] == "praktisch" and request["urgent"] is False
+    assert request["reason"] == "de gebruiker zoekt waar de borden staan."
+    assert request["outcome"] in ("begeleider_gemeld", "bericht_klaargezet")
+    assert "Geheime zin" not in json.dumps(events) and "Ans" not in json.dumps(requests)
+    # De logboekregel blijft daarnaast bestaan.
+    assert any(e["type"] == "hulp_begeleider" for e in events)
+    # Niet nog eens, ook niet na een nieuwe ronde.
+    assert env.sync.collect_help_requests() == 0
+    env.sync.cycle()
+    assert len([e for e in env.cloud.events[device_id].values() if e["type"] == "hulpvraag"]) == 1
+
+
+def test_terugval_wordt_een_technische_hulpvraag(env):
+    device_id = pair(env)
+    env.service.assistant._fallback_to_human("er is geen internet")
+    env.sync.push_events()
+    requests = [e["help_request"] for e in env.cloud.events[device_id].values() if e["type"] == "hulpvraag"]
+    assert len(requests) == 1 and requests[0]["category"] == "technisch"
+    assert requests[0]["reason"] == "Hulpknop ingedrukt, maar er is geen internet."
+
+
+def test_hulpvraag_van_voor_het_koppelen_gaat_niet_mee(env):
+    env.service.memory.add_help_request("Oud.", False, True, "praktisch")
+    items = env.service.memory.help_requests()
+    items[0]["tijdstip"] = "2020-01-01T10:00:00"
+    from slingbag.geheugen import _atomic_write
+    _atomic_write(env.service.memory.requests_path, items)
+    pair(env)
+    assert env.sync.collect_help_requests() == 0
+
+
+def test_hulpvraag_niet_gekoppeld_gaat_nergens_heen(env):
+    env.service.memory.add_help_request("Iets.", False, True)
+    assert env.sync.collect_help_requests() == 0
+
+
 # --- opdrachten ------------------------------------------------------------------------------------
 
 def test_opdrachten_uitvoeren_en_niet_herhalen(env):

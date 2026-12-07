@@ -52,7 +52,7 @@ type BudgetStatus struct {
 }
 
 // Functies die stilstaan als het budget bereikt is.
-var budgetPaused = []string{"trends_vraag", "trends_overzicht"}
+var budgetPaused = []string{"trends_vraag", "trends_overzicht", "trends_suggestie"}
 
 // MonthStart geeft het begin van de maand van now in tijdzone tz.
 func MonthStart(now time.Time, tz string) time.Time {
@@ -100,8 +100,8 @@ func formatEUR(v float64) string {
 }
 
 func budgetMessage(limit float64) string {
-	return "Het AI-budget van deze maand (" + formatEUR(limit) + ") is bereikt. De vraagbox en de automatische " +
-		"weekoverzichten staan stil tot volgende maand of tot een beheerder het budget verhoogt. De hulpknop blijft gewoon werken."
+	return "Het AI-budget van deze maand (" + formatEUR(limit) + ") is bereikt. De vraagbox, de automatische " +
+		"weekoverzichten en nieuwe suggesties bij patronen staan stil tot volgende maand of tot een beheerder het budget verhoogt. De hulpknop blijft gewoon werken."
 }
 
 // BudgetError is het antwoord (402) als het budget bereikt is.

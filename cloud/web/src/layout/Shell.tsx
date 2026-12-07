@@ -73,7 +73,7 @@ function BudgetBanner() {
             Uitgegeven: € {formatNumber(status.spent_eur, 2)} van € {formatNumber(status.limit_eur, 2)}.{" "}
           </>
         )}
-        De vraagbox bij Trends en de automatische weekoverzichten staan stil tot de nieuwe maand begint of je het budget
+        De vraagbox bij Trends, de automatische weekoverzichten en nieuwe suggesties bij patronen staan stil tot de nieuwe maand begint of je het budget
         verhoogt. De hulpknop op de slingbags werkt gewoon door.
       </p>
       <p>

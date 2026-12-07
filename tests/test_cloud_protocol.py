@@ -17,9 +17,11 @@ from slingbag.cloud import ed25519
 from slingbag.cloud.canonical import (DOMAINS, CanonicalError, b64url, b64url_decode, canonical, fingerprint, loads,
                                       signing_input)
 from slingbag.cloud.identity import DeviceIdentity, SignatureError, TrustStore
-from slingbag.cloud.protocol import (ProtocolError, challenge_response, check_claim_result, event_batch, event_type,
-                                     logbook_event, merge_payload, normalize_code, pairing_claim, parse_utc,
-                                     summary_event, token_claims, verify_command, verify_package, verify_relay_token)
+from slingbag.cloud.protocol import (HELP_REQUEST_OUTCOMES, HELP_REQUEST_REASON_MAX, SUMMARY_CATEGORIES,
+                                     ProtocolError, challenge_response, check_claim_result, event_batch, event_type,
+                                     help_request_event, logbook_event, merge_payload, normalize_code, pairing_claim,
+                                     parse_utc, summary_event, token_claims, verify_command, verify_package,
+                                     verify_relay_token)
 from slingbag.config import DEFAULT_CONFIG, validate
 
 from cloud_fake import CLOUD_SEED, DEVICE_SEED, TRUSTED, VECTORS
@@ -533,3 +535,52 @@ def test_opdrachten_bewaren_op_de_monotone_klok(tmp_path):
     assert again.seen_command("b", mono=float(COMMAND_MEMORY_S) + 1) is None
     assert again.command_floor(mono=float(COMMAND_MEMORY_S) + 1) == (None, 200.0)
     again.close()
+
+
+# --- hulpvraag (6.5) -------------------------------------------------------------------------------
+
+def test_hulpvraag_als_gebeurtenis_zonder_namen_en_nummers():
+    item = {"id": "ab12cd34", "tijdstip": "2026-11-30T14:05:02", "categorie": "praktisch",
+            "reden": "Ans zoekt  waar de borden staan;\n Jan van der Berg belt op 06-12345678.",
+            "spoed": False, "begeleider_bereikbaar": True, "status": "open", "reactie": None}
+    event = help_request_event(item, user_name="Ans", caretaker_name="Jan van der Berg")
+    request = event["help_request"]
+    assert set(event) == {"ts", "type", "session", "state", "activity", "step", "detail", "help_request"}
+    assert event["type"] == "hulpvraag" and event["state"] == "hulpgesprek" and event["session"] == ""
+    assert event["step"] is None and event["detail"] == "" and event["activity"] == ""
+    assert set(request) == {"category", "reason", "urgent", "outcome", "requested_at"}
+    assert request["category"] == "praktisch" and request["urgent"] is False
+    assert request["outcome"] == "begeleider_gemeld"
+    assert request["reason"] == "de gebruiker zoekt waar de borden staan; de begeleider belt op [nummer]."
+    assert "Ans" not in request["reason"] and "Jan" not in request["reason"] and "Berg" not in request["reason"]
+    assert request["requested_at"].startswith("2026-11-30T14:05:02") and event["ts"] == request["requested_at"]
+    # Geen status, reactie of id van de lokale hulpvraag.
+    assert "ab12cd34" not in json.dumps(event)
+
+
+def test_hulpvraag_deelnamen_van_een_naam_worden_ook_vervangen():
+    item = {"tijdstip": "2026-11-30T14:05:02", "reden": "Mevrouw Berg vraagt naar Ans.", "spoed": True}
+    request = help_request_event(item, user_name="Ans de Vries", caretaker_name="Jan van der Berg")["help_request"]
+    assert request["reason"] == "Mevrouw de begeleider vraagt naar de gebruiker."
+    assert request["urgent"] is True
+
+
+@pytest.mark.parametrize("bereikbaar,expected", [(True, "begeleider_gemeld"), (False, "bericht_klaargezet"),
+                                                 (None, None)])
+def test_hulpvraag_uitkomst_volgt_uit_bereikbaarheid(bereikbaar, expected):
+    item = {"tijdstip": "2026-11-30T14:05:02", "reden": "Hulp nodig.", "spoed": False}
+    if bereikbaar is not None:
+        item["begeleider_bereikbaar"] = bereikbaar
+    outcome = help_request_event(item)["help_request"]["outcome"]
+    assert outcome == expected and (outcome is None or outcome in HELP_REQUEST_OUTCOMES)
+
+
+def test_hulpvraag_categorie_lengte_en_lege_reden():
+    item = {"tijdstip": "2026-11-30T14:05:02", "categorie": "tijd_en_planning", "reden": "woord " * 80}
+    request = help_request_event(item)["help_request"]
+    assert request["category"] == "begeleider"
+    assert len(request["reason"]) <= HELP_REQUEST_REASON_MAX and request["reason"].endswith("…")
+    assert help_request_event({"tijdstip": "2026-11-30T14:05:02", "reden": "  "})["help_request"]["reason"] == \
+        "Hulp gevraagd"
+    for category in SUMMARY_CATEGORIES:
+        assert help_request_event({"categorie": category, "reden": "x"})["help_request"]["category"] == category

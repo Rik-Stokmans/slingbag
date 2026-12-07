@@ -24,11 +24,15 @@ import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .cloud.protocol import SUMMARY_CATEGORIES
+
 SOORTEN = ("persoon", "voorkeur", "routine", "gezondheid", "afspraak", "overig")
 MAX_HERINNERINGEN = 150
 MAX_TEKST = 300
 MAX_HULPVRAGEN = 100
 MAX_SAMENVATTINGEN = 500
+# Categorieën van een hulpvraag: die uit het protocol (docs/protocol.md 6.4), net als prompts.CATEGORIEEN.
+HULPVRAAG_CATEGORIEEN = SUMMARY_CATEGORIES
 SAMENVATTING_VELDEN = ("categorie", "uitkomst", "spoed", "beurten", "niet_verstaan", "korte_samenvatting")
 
 
@@ -141,11 +145,13 @@ class MemoryStore:
         with self._lock:
             return _read(self.requests_path, [])
 
-    def add_help_request(self, reason: str, urgent: bool, available: bool) -> dict:
+    def add_help_request(self, reason: str, urgent: bool, available: bool, category: str = "begeleider") -> dict:
+        """Bewaart een hulpvraag. ``categorie`` is een waarde uit het protocol (6.4), anders "begeleider"."""
         with self._lock:
             items = _read(self.requests_path, [])
             item = {"id": secrets.token_hex(4), "tijdstip": _now(self.clock),
                     "reden": " ".join(str(reason or "").split())[:MAX_TEKST] or "Hulp gevraagd",
+                    "categorie": category if category in HULPVRAAG_CATEGORIEEN else "begeleider",
                     "spoed": bool(urgent), "begeleider_bereikbaar": bool(available),
                     "status": "open", "reactie": None, "reactie_tijd": None}
             items.append(item)

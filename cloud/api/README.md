@@ -23,7 +23,7 @@ Het contract staat in [`openapi.yaml`](openapi.yaml) (OpenAPI 3.1) en is leidend
 | `internal/sync` | Werkt en is getest: instellingenpakketten bouwen, valideren en ondertekenen (gelijk aan de testvector), ophalen met versie of ETag, bevestigen met een door het apparaat ondertekend rapport, gebeurtenissen en gesprekssamenvattingen met een door de cloud ondertekende bevestiging (`slingbag/event-ack/v1`, rechtstreeks en via de relay), relay via de telefoon (alleen admin en begeleider), opt-in transcripties met bewaartermijn en auditregel bij elk lezen; delen uitzetten verwijdert de bestaande transcripties (met auditregel) en een gearchiveerde cliënt krijgt geen transcripties meer. |
 | `internal/live` | Werkt en is getest: WebSockets voor apparaten en medewerkers, live-opdrachten met ondertekende tokens, status en bevestigingen alleen als ondertekend apparaatrapport (een status met een tijd meer dan 5 minuten in de toekomst wordt geweigerd), volume-opdracht ook bij de cliënt bewaard, LISTEN/NOTIFY tussen instanties. |
 | `internal/ai` | Werkt en is getest (tegen een nep-OpenRouter): AI-gateway voor de hulpknop (gesprek als stream, transcriptie, spraak, geheugen, vulzinnen), modellen per organisatie, `zdr_only` per organisatie, kosten per aanroep (spraak als schatting per teken), maandbudget (de hulpknop gaat altijd door), limiet per apparaat. |
-| `internal/trends` | Werkt en is getest (met een nep-model): aggregaten per cliënt en organisatie, AI-weekoverzicht met controle van elke uitspraak, planner, vraagbox met vijf vaste querytools, teksten van het apparaat alleen afgebakend in prompts, stopt bij een bereikt maandbudget. Ziet nooit transcripties. |
+| `internal/trends` | Werkt en is getest (met een nep-model): aggregaten per cliënt en organisatie, AI-weekoverzicht met controle van elke uitspraak, planner, vraagbox met vijf vaste querytools, teksten van het apparaat alleen afgebakend in prompts, stopt bij een bereikt maandbudget. Patronen per cliënt uit samenvattingen en hulpvragen (vaste regels, drempels per organisatie) met 1 tot 3 suggesties van het model of uit vaste regels, reacties gedaan/niet nuttig met de vergelijking vóór en na (`0003_hulpvragen_patronen.sql`). Ziet nooit transcripties. |
 
 ## Mappen
 
@@ -99,11 +99,11 @@ Dit maakt zo nodig de organisatie, de medewerker en het lidmaatschap aan en geef
 | `REPORT_TIMEZONE` | `Europe/Amsterdam` | Tijdzone voor dagen, uren en weken in trends en kostenoverzichten. |
 | `AI_DEVICE_RATE_PER_MIN`, `AI_DEVICE_BURST` | `60`, `20` | Limiet op AI-verzoeken per apparaat (per API-instantie). |
 | `AI_SPEECH_USD_PER_1M_CHARS` | `15` | Geschatte prijs van tekst naar spraak per miljoen tekens; telt mee in `ai_usage` en het maandbudget, omdat het spraakeindpunt zelf geen kosten teruggeeft. Zet dit op de prijs van het gekozen spraakmodel. |
-| `USD_EUR_RATE` | `0.92` | Koers van dollar naar euro voor het AI-maandbudget (OpenRouter rekent in dollars). Is het budget van een organisatie bereikt, dan stoppen alleen de vraagbox en de weekoverzichten (402); de hulpknop gaat door met de header `X-Slingbag-Budget: overschreden`. |
+| `USD_EUR_RATE` | `0.92` | Koers van dollar naar euro voor het AI-maandbudget (OpenRouter rekent in dollars). Is het budget van een organisatie bereikt, dan stoppen alleen de vraagbox, de weekoverzichten (402) en nieuwe suggesties bij patronen; de hulpknop gaat door met de header `X-Slingbag-Budget: overschreden`. |
 | `AI_FILLER_DELAY_MS` | `1200` | Na zoveel ms zonder antwoord speelt de Pi een vulzin. |
 | `TRENDS_MAX_TOOL_STEPS` | `6` | Harde grens op modelaanroepen per vraag in de vraagbox (hooguit 10). |
 | `TRENDS_QUESTIONS_PER_HOUR` | `30` | Vragen per medewerker per uur. |
-| `TRENDS_SCHEDULER`, `TRENDS_SCHEDULER_INTERVAL` | aan, `1h` | `uit` zet de planner van de weekoverzichten uit; in `API_ENV=test` staat hij altijd uit. |
+| `TRENDS_SCHEDULER`, `TRENDS_SCHEDULER_INTERVAL` | aan, `1h` | `uit` zet de planner van de patronen en weekoverzichten uit; in `API_ENV=test` staat hij altijd uit. |
 
 ## Testen
 
@@ -157,6 +157,8 @@ Belangrijke tests:
 Wordt het aantal replica's ooit groot (Container Apps schaalt nu tot een vast maximum), dan is een tabel met tellers per IP-adres en minuut de logische volgende stap.
 
 **Prompt-injectie via teksten van de slingbag.** Samenvattingen en herhaalde vragen komen van het apparaat en kunnen tekst van de cliënt bevatten. Voor de weekoverzichten en de vraagbox gaan ze alleen afgebakend tussen `<apparaattekst>` en `</apparaattekst>` naar het model, met de instructie dat het daarin geen opdrachten volgt; een afsluitende markering in de tekst zelf wordt onschadelijk gemaakt, en elk getal in een weekoverzicht wordt nagerekend tegen de database (`numbersBacked`). Dat verkleint het risico, maar haalt het niet weg: een taalmodel kan zich nog steeds door zo'n tekst laten sturen, bijvoorbeeld in de formulering van een overzicht. Het model heeft geen schrijfacties en alleen vijf vaste leestools binnen de eigen organisatie, dus de schade blijft beperkt tot een misleidende tekst voor een medewerker. Medewerkers lezen een AI-overzicht daarom als signaal, niet als feit; dat staat ook onder elk antwoord.
+
+**Suggesties bij patronen.** Een patroon zelf komt uit vaste regels (categorie plus kernwoorden), niet uit een model. Voor de suggesties krijgt het model een vaste systeemprompt; kernwoorden en voorbeelden van het apparaat gaan alleen afgebakend mee. De code houdt alleen suggesties over met een bekende soort, een redelijke lengte en zonder woorden die op een diagnose of medisch advies lijken; anders gelden de vaste suggesties per categorie. Gaat een patroon over gezondheid of onrust, of staat er een medisch woord in de kernwoorden, dan gaat er niets naar het model en is de enige suggestie "Bespreek dit met het zorgteam of de huisarts.". Een suggestie blijft een idee om te proberen; de vergelijking vóór en na laat alleen aantallen zien, geen oorzaak.
 
 **Spraakkosten zijn een schatting.** `/v1/device/ai/speech` geeft alleen audio terug, zonder kosten. De gateway telt daarom `AI_SPEECH_USD_PER_1M_CHARS` (standaard 15 dollar per miljoen tekens) mee in `ai_usage`. Zet die waarde op de prijs van het gekozen spraakmodel; anders wijkt het maandbudget af.
 

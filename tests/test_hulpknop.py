@@ -104,6 +104,22 @@ def test_conversations_are_removed_after_retention(tmp_path):
     assert len(memory.conversations()) == 1
 
 
+def test_help_request_keeps_only_protocol_categories(tmp_path):
+    memory = MemoryStore(tmp_path, FakeClock())
+    assert memory.add_help_request("Zoekt de borden.", False, True, "praktisch")["categorie"] == "praktisch"
+    assert memory.add_help_request("Iets.", False, True, "onzin")["categorie"] == "begeleider"
+    assert memory.add_help_request("Iets.", False, True)["categorie"] == "begeleider"
+
+
+def test_escalation_tool_has_optional_category_from_the_protocol():
+    from slingbag.cloud.protocol import SUMMARY_CATEGORIES
+    tool = next(t for t in prompts.TOOLS if t["function"]["name"] == "verbind_met_begeleider")
+    params = tool["function"]["parameters"]
+    assert params["properties"]["categorie"]["enum"] == list(SUMMARY_CATEGORIES)
+    assert params["required"] == ["reden", "spoed"]
+    assert "zonder namen" in params["properties"]["reden"]["description"]
+
+
 def test_help_request_and_caretaker_reply(tmp_path):
     memory = MemoryStore(tmp_path, FakeClock())
     item = memory.add_help_request("Weet niet hoe de wasmachine aan moet.", False, True)
@@ -382,7 +398,24 @@ def test_escalation_stores_request_and_model_hears_honest_result(helpenv):
     assert tool_message["role"] == "tool" and result["bereikbaar"] is True and "noodplan" in result
     assert assistant.notifier.sent == [True]
     request = MemoryStore(helpenv.tmp, FakeClock()).open_requests()[0]
-    assert request["spoed"] and request["reden"] == "Gevallen"
+    assert request["spoed"] and request["reden"] == "Gevallen" and request["categorie"] == "begeleider"
+    assistant.say_text("Dag")
+    assert wait_until(lambda: helpenv.ended)
+
+
+def test_escalation_passes_the_category_of_the_model(helpenv):
+    assistant, client, _ = helpenv.make([
+        ("Ik stuur Anna een bericht.", [("verbind_met_begeleider",
+                                         {"reden": "Zoekt de borden.", "spoed": False, "categorie": "praktisch"})]),
+        ("Anna weet het.", []),
+        ("Dag.", [("gesprek_beeindigen", {})]),
+    ])
+    helpenv.controller.start_help("app")
+    assert wait_until(lambda: assistant.phase == "luisteren")
+    assistant.say_text("Waar staan de borden?")
+    assert wait_until(lambda: len(client.calls) == 2 and assistant.phase == "luisteren")
+    request = MemoryStore(helpenv.tmp, FakeClock()).open_requests()[0]
+    assert request["categorie"] == "praktisch" and request["reden"] == "Zoekt de borden." and not request["spoed"]
     assistant.say_text("Dag")
     assert wait_until(lambda: helpenv.ended)
 

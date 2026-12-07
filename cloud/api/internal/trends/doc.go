@@ -10,6 +10,12 @@
 //	GET   /v1/trends/digests/{digestId}
 //	POST  /v1/trends/questions                         vraag in gewone taal
 //	GET   /v1/trends/questions                         eerdere vragen
+//	GET   /v1/trends/patterns                          patronen en suggesties van de organisatie
+//	POST  /v1/trends/patterns/analyse                  nu analyseren (admin, begeleider)
+//	GET   /v1/trends/patterns/settings                 drempels (standaard 3 keer in 14 dagen)
+//	PUT   /v1/trends/patterns/settings                 drempels instellen (admin)
+//	GET   /v1/trends/clients/{clientId}/patterns       patronen en suggesties van een cliënt
+//	POST  /v1/trends/suggestions/{suggestionId}/feedback  gedaan of niet nuttig (admin, begeleider)
 //
 // Opbouw:
 //   - aggregates.go: vaste SQL-aggregaten op device_events en conversation_summaries, altijd in
@@ -30,11 +36,23 @@
 //     alleen hun code.
 //   - Kosten van elke modelaanroep in ai_usage (trends_overzicht of trends_vraag). Tests
 //     gebruiken ai.FakeLLM.
-//   - Maandbudget (budget.go): vóór elke modelaanroep van de vraagbox en de weekoverzichten;
-//     bereikt = 402, en de planner slaat de organisatie over. De hulpknop valt hier niet onder.
+//   - Maandbudget (budget.go): vóór elke modelaanroep van de vraagbox, de weekoverzichten en de
+//     suggesties; bereikt = 402 (suggesties: alleen het patroon), en de planner slaat de
+//     weekoverzichten van de organisatie over. De hulpknop valt hier niet onder.
 //   - Teksten van het apparaat (samenvattingen, herhaalde vragen) gaan alleen afgebakend tussen
 //     <apparaattekst> en </apparaattekst> naar het model, met de regel dat het geen instructies
 //     daarin volgt (devicetext.go). numbersBacked kijkt niet naar die teksten.
+//   - Patronen (patterns_detect.go, patterns.go): samenvattingen en hulpvragen per cliënt
+//     gegroepeerd op categorie plus genormaliseerde kernwoorden, zonder AI. Een patroon is een
+//     onderwerp dat minstens min_count keer in window_days dagen voorkwam (per organisatie in te
+//     stellen). Opgeslagen met aantallen, eerste en laatste keer, voorbeelden zonder namen en een
+//     trend (tweede helft van het venster tegen de eerste). De planner werkt ze elk uur bij, vóór de
+//     weekoverzichten; een weekoverzicht noemt nieuwe patronen en openstaande suggesties.
+//   - Suggesties (patterns_suggest.go): 1 tot 3 per nieuw patroon, van het model (vaste prompt,
+//     tekst van het apparaat afgebakend, kosten als trends_suggestie, alleen binnen het
+//     maandbudget) of uit vaste regels per categorie als het model niet beschikbaar is of niets
+//     bruikbaars geeft. Medische onderwerpen: alleen "Bespreek dit met het zorgteam of de
+//     huisarts.", zonder model. Bekijken, analyseren en reageren komen in het auditlog.
 //   - Opt-in transcripties komen hier nooit: de database laat ze in deze scopes niet zien.
 //
 // Omgeving: REPORT_TIMEZONE (Europe/Amsterdam), TRENDS_MAX_TOOL_STEPS (6), TRENDS_QUESTIONS_PER_HOUR

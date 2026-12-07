@@ -28,6 +28,12 @@ func (s *Service) Routes(mux *http.ServeMux, d *app.Deps) {
 	mux.Handle("GET /v1/trends/digests/{digestId}", d.Staff(s.getDigest))
 	mux.Handle("POST /v1/trends/questions", d.Staff(s.ask))
 	mux.Handle("GET /v1/trends/questions", d.Staff(s.listQuestions))
+	mux.Handle("GET /v1/trends/patterns", d.Staff(s.orgPatterns))
+	mux.Handle("POST /v1/trends/patterns/analyse", d.Writer(s.analysePatterns))
+	mux.Handle("GET /v1/trends/patterns/settings", d.Staff(s.getPatternSettings))
+	mux.Handle("PUT /v1/trends/patterns/settings", d.Admin(s.putPatternSettings))
+	mux.Handle("GET /v1/trends/clients/{clientId}/patterns", d.Staff(s.clientPatterns))
+	mux.Handle("POST /v1/trends/suggestions/{suggestionId}/feedback", d.Writer(s.suggestionFeedback))
 }
 
 func errNoDB() *httpx.Error {

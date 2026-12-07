@@ -573,7 +573,10 @@ class HelpAssistant:
         except json.JSONDecodeError:
             args = {}
         if name == "verbind_met_begeleider":
-            return self._contact_caretaker(str(args.get("reden", "")), bool(args.get("spoed"))), False, True
+            category = args.get("categorie")
+            category = category if category in prompts.CATEGORIEEN else "begeleider"
+            return (self._contact_caretaker(str(args.get("reden", "")), bool(args.get("spoed")), category),
+                    False, True)
         if name == "start_activiteit":
             activity = self.config_store.activity(str(args.get("activiteit_id", "")))
             if activity is None:
@@ -590,14 +593,14 @@ class HelpAssistant:
             return {"ok": True}, True, False
         return {"ok": False, "fout": f"Onbekende tool {name}."}, False, True
 
-    def _contact_caretaker(self, reason: str, urgent: bool) -> dict:
+    def _contact_caretaker(self, reason: str, urgent: bool, category: str = "begeleider") -> dict:
         settings = self.settings
         now = self.clock.now()
         available = is_available(settings, now)
         name = caretaker_name(settings)
         self._contacted = True
         self._urgent = self._urgent or urgent
-        request = self.memory.add_help_request(reason, urgent, available)
+        request = self.memory.add_help_request(reason, urgent, available, category)
         pushed = self.notifier.send(urgent) if (available or urgent) else False
         self._log("hulp_begeleider", f"{'spoed' if urgent else 'geen spoed'}; "
                                      f"{'bereikbaar' if available else 'niet bereikbaar'}; "
@@ -628,7 +631,7 @@ class HelpAssistant:
         now = self.clock.now()
         available = is_available(settings, now)
         name = caretaker_name(settings)
-        self.memory.add_help_request(f"Hulpknop ingedrukt, maar {problem}.", False, available)
+        self.memory.add_help_request(f"Hulpknop ingedrukt, maar {problem}.", False, available, "technisch")
         pushed = self.notifier.send(False) if available else False
         self._log("hulp_terugval", f"{problem}; {'bereikbaar' if available else 'niet bereikbaar'}; "
                                    f"push {'ja' if pushed else 'nee'}")

@@ -16,6 +16,43 @@ const kindLabels: Record<Schemas["Signal"]["kind"], { label: string; tone: "info
   positief: { label: "Positief", tone: "goed" },
 };
 
+const trendWords: Record<Schemas["DigestPattern"]["trend"], string> = { stijgend: "neemt toe", dalend: "neemt af", gelijk: "gelijk" };
+
+/** Nieuwe patronen en openstaande suggesties in een weekoverzicht (vaste gegevens, niet van de AI). */
+function DigestPatterns({ digest }: { digest: Schemas["Digest"] }) {
+  const fresh = digest.new_patterns ?? [];
+  const open = digest.open_suggestions ?? [];
+  if (fresh.length === 0 && open.length === 0) return null;
+  return (
+    <div className="digest-patterns">
+      {fresh.length > 0 && (
+        <>
+          <h4>Nieuwe patronen</h4>
+          <ul>
+            {fresh.map((p) => (
+              <li key={p.pattern_id}>
+                {p.label}: {p.occurrences} keer, {trendWords[p.trend]}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {open.length > 0 && (
+        <>
+          <h4>Openstaande suggesties</h4>
+          <ul>
+            {open.map((s) => (
+              <li key={s.suggestion_id}>
+                {s.text} <span className="muted small">({s.pattern_label})</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Maandag van de vorige week, als datum (JJJJ-MM-DD). */
 export function lastMonday(now = new Date()): string {
   const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -89,6 +126,7 @@ export function Digests({ clientId, pollMs = 2000 }: { clientId: string; pollMs?
                           ))}
                         </ul>
                       )}
+                      <DigestPatterns digest={d} />
                       {d.model && <p className="muted small">Gemaakt met {d.model}.</p>}
                     </>
                   )}

@@ -30,6 +30,16 @@ MEMORY_ANSWER = {
 
 USAGE = {"prompt_tokens": 812, "completion_tokens": 12, "total_tokens": 824, "cost": 0.0026}
 
+# Suggesties bij een patroon (internal/trends): de vorm uit de vaste prompt van de cloud.
+SUGGESTION_ANSWER = {"suggesties": [
+    {"soort": "label_foto", "tekst": "Zet een label met een foto van borden op de kast waar de borden staan."},
+    {"soort": "vaste_plek", "tekst": "Zet de borden altijd op dezelfde plank, op ooghoogte."},
+]}
+
+# Hulpvraag "waar staan de borden": het nepmodel schakelt de begeleider in (met naam in de reden;
+# de Pi moet die vervangen voordat de hulpvraag de cloud in gaat).
+HELP_ARGS = {"reden": "Mevrouw Jansen vraagt waar de borden staan.", "spoed": False, "categorie": "praktisch"}
+
 
 def last_user_text(messages) -> str:
     for message in reversed(messages or []):
@@ -98,8 +108,11 @@ class Handler(BaseHTTPRequestHandler):
         names = tool_names(body)
         wants_json = (body.get("response_format") or {}).get("type") == "json_object" or "alleen met json" in user
         if body.get("stream"):
-            return self.stream(model, user, names)
-        if wants_json:
+            after_tool = bool(messages) and messages[-1].get("role") == "tool"
+            return self.stream(model, user, names, after_tool)
+        if any('"suggesties"' in str(m.get("content") or "") for m in messages):
+            content = json.dumps(SUGGESTION_ANSWER, ensure_ascii=False)
+        elif wants_json:
             content = json.dumps(MEMORY_ANSWER, ensure_ascii=False)
         elif body.get("max_tokens") == 1:
             content = "."
@@ -110,7 +123,7 @@ class Handler(BaseHTTPRequestHandler):
                                              "finish_reason": "stop"}],
                                 "usage": USAGE})
 
-    def stream(self, model: str, user: str, names: set[str]):
+    def stream(self, model: str, user: str, names: set[str], after_tool: bool = False):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -123,14 +136,17 @@ class Handler(BaseHTTPRequestHandler):
         base = {"id": "gen-nep", "model": model, "object": "chat.completion.chunk"}
         self.wfile.write(b": OPENROUTER PROCESSING\n\n")
         goodbye = any(word in user for word in ("dank", "doei", "tot ziens")) and "gesprek_beeindigen" in names
-        text = "Graag gedaan. Fijne dag nog." if goodbye else "Vandaag is het maandag."
+        # Vraag naar de borden: één keer de begeleider inschakelen (na het toolresultaat gewoon antwoorden).
+        helper = "borden" in user and "verbind_met_begeleider" in names and not after_tool
+        text = "Graag gedaan. Fijne dag nog." if goodbye else "Ik vraag het even aan je begeleider." if helper else "Vandaag is het maandag."
         first, rest = text.split(" ", 1)
         send({**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": first + " "}, "finish_reason": None}]})
         send({**base, "choices": [{"index": 0, "delta": {"content": rest}, "finish_reason": None}]})
-        if goodbye:
+        if goodbye or helper:
+            name, arguments = ("gesprek_beeindigen", "{}") if goodbye else ("verbind_met_begeleider", json.dumps(HELP_ARGS))
             send({**base, "choices": [{"index": 0, "delta": {"tool_calls": [
                 {"index": 0, "id": "call_nep_1", "type": "function",
-                 "function": {"name": "gesprek_beeindigen", "arguments": "{}"}}]}, "finish_reason": None}]})
+                 "function": {"name": name, "arguments": arguments}}]}, "finish_reason": None}]})
             send({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]})
         else:
             send({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})

@@ -119,6 +119,15 @@ func seedOrg(t *testing.T, d *testdb.DB, slug string) orgFixture {
 				[]any{f.Org, f.Device}},
 			{`INSERT INTO audit_log (org_id, actor_user_id, action, entity_type) VALUES ($1, $2, 'client.created', 'client')`,
 				[]any{f.Org, f.User}},
+			{`INSERT INTO help_requests (org_id, device_id, client_id, seq, requested_at, category, reason)
+				VALUES ($1, $2, $3, 3, now(), 'praktisch', 'Zoekt waar de borden staan.')`, []any{f.Org, f.Device, f.Client}},
+			{`INSERT INTO pattern_settings (org_id) VALUES ($1)`, []any{f.Org}},
+			{`WITH p AS (INSERT INTO client_patterns (org_id, client_id, category, keywords, keyword_labels, occurrences,
+					first_seen_at, last_seen_at, window_days, min_count)
+				VALUES ($1, $2, 'praktisch', '{bord}', '{borden}', 3, now(), now(), 14, 3) RETURNING id)
+				INSERT INTO pattern_suggestions (org_id, pattern_id, client_id, position, kind, text, source)
+				SELECT $1, p.id, $2, 1, 'label_foto', 'Zet een label met een foto van borden op de kast.', 'regel' FROM p`,
+				[]any{f.Org, f.Client}},
 		}
 		for _, s := range more {
 			if _, err := tx.Exec(ctx, s.sql, s.args...); err != nil {
@@ -138,6 +147,7 @@ var orgTables = []string{
 	"client_activities", "schedules", "devices", "pairing_codes", "settings_packages", "device_events",
 	"conversation_summaries", "device_commands", "trend_digests", "trend_questions", "org_ai_settings", "ai_usage",
 	"audit_log", "client_activity_status", "users",
+	"help_requests", "pattern_settings", "client_patterns", "pattern_suggestions",
 }
 
 func count(t *testing.T, tx pgx.Tx, table string) int {
