@@ -13,7 +13,8 @@ cloud/
     migrations/   SQL-schema
   web/          web-app voor medewerkers: Vite + React + TypeScript, installeerbaar als PWA
   e2e/          rooktest van het hele platform (zie docs/e2e-rooktest.md)
-infra/          Bicep voor Azure (Container Apps, Static Web Apps, PostgreSQL, Key Vault); niet uitgerold
+  deploy/macmini/  huidige testhosting op de Mac mini thuis (launchd, Caddy, Homebrew-PostgreSQL)
+infra/          Bicep voor Azure (Container Apps, Static Web Apps, PostgreSQL, Key Vault); latere optie, niet uitgerold
 docs/
   protocol.md              syncprotocol Pi ↔ cloud (ook via Bluetooth)
   protocol-testvectors.json  Ed25519-testvectoren voor Go én Python
@@ -75,6 +76,12 @@ Open `http://localhost:5173` en log in met de ontwikkel-login (een e-mailadres, 
 
 Alles samen testen (API, database, nep-OpenRouter en een gesimuleerde slingbag): `cloud/e2e/rooktest.sh`, zie [`docs/e2e-rooktest.md`](../docs/e2e-rooktest.md).
 
+## Hosting
+
+Om snel te testen draait het platform nu op de Mac mini thuis: de Go-API en de web-app achter een eigen Caddy met HTTPS op het lokale netwerk (eigen CA), met de Homebrew-PostgreSQL als database en launchd voor het starten. `cloud/deploy/macmini/setup.sh` zet alles neer; [`deploy/macmini/README.md`](deploy/macmini/README.md) beschrijft de installatie, het vertrouwen van het rootcertificaat op telefoons en de Pi en het koppelen van een slingbag. Die opstelling draait met de ontwikkel-login en is alleen voor het lokale netwerk bedoeld: geen portforward of tunnel vanaf internet.
+
+Azure (Container Apps, Static Web Apps, PostgreSQL Flexible Server) is de latere optie voor echte organisaties, zodra er een echte login is. De Bicep-code staat in [`infra/`](../infra/README.md); daar is nog niets uitgerold.
+
 ## Nog af te spreken
 
 De volgende keuzes zijn als standaard ingevuld en blijven instelbaar; Rik moet ze nog bevestigen:
@@ -82,4 +89,4 @@ De volgende keuzes zijn als standaard ingevuld en blijven instelbaar; Rik moet z
 - Alles in één repository (cloud onder `cloud/`, gedeelde documenten onder `docs/`).
 - De privacygrens: alleen een gestructureerde samenvatting per gesprek, geen transcripties.
 - Het gespreksmodel blijft `anthropic/claude-sonnet-5.5` tot een betaalde vergelijking is goedgekeurd; `anthropic/claude-haiku-5.5` is per organisatie te kiezen. Het geheugenmodel is een eigen instelling, ook standaard Sonnet.
-- Hosting op Azure (Container Apps, Static Web Apps, PostgreSQL Flexible Server). Er is nog niets uitgerold.
+- Hosting: voorlopig op de Mac mini thuis om te testen (zie *Hosting*); later Azure (Container Apps, Static Web Apps, PostgreSQL Flexible Server). In Azure is nog niets uitgerold.

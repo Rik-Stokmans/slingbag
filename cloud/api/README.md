@@ -162,6 +162,8 @@ Wordt het aantal replica's ooit groot (Container Apps schaalt nu tot een vast ma
 
 **Spraakkosten zijn een schatting.** `/v1/device/ai/speech` geeft alleen audio terug, zonder kosten. De gateway telt daarom `AI_SPEECH_USD_PER_1M_CHARS` (standaard 15 dollar per miljoen tekens) mee in `ai_usage`. Zet die waarde op de prijs van het gekozen spraakmodel; anders wijkt het maandbudget af.
 
-## Hosting (doel, niet uitgerold)
+## Hosting
 
-Het beoogde doel is Azure: de API als container in Azure Container Apps, de web-app in Azure Static Web Apps en PostgreSQL Flexible Server, met de geheimen in Key Vault. De Bicep-code en de stappen staan in [`infra/`](../../infra/README.md); er is nog niets uitgerold. De workflow [`cloud.yml`](../../.github/workflows/cloud.yml) test de API (met een PostgreSQL-servicecontainer), draait golangci-lint, bouwt het image, test en bouwt de web-app en controleert de Bicep-code. De bestaande workflows van de slingbag blijven ongewijzigd.
+Voorlopig draait de API om te testen op de Mac mini thuis, achter Caddy op het lokale netwerk, met `API_ENV=dev`; zie [`cloud/deploy/macmini/README.md`](../deploy/macmini/README.md).
+
+Het latere doel is Azure: de API als container in Azure Container Apps, de web-app in Azure Static Web Apps en PostgreSQL Flexible Server, met de geheimen in Key Vault. De Bicep-code en de stappen staan in [`infra/`](../../infra/README.md); er is nog niets uitgerold. De workflow [`cloud.yml`](../../.github/workflows/cloud.yml) test de API (met een PostgreSQL-servicecontainer), draait golangci-lint, bouwt het image, test en bouwt de web-app en controleert de Bicep-code. De bestaande workflows van de slingbag blijven ongewijzigd.
