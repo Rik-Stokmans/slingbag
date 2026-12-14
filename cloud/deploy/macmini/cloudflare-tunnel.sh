@@ -37,7 +37,7 @@ tunnel_id="$(awk '/^tunnel:/ {print $2; exit}' "$CF_CONFIG")"
 [ -n "$tunnel_id" ] || fout "Geen 'tunnel:' in $CF_CONFIG."
 
 stap "Ingress-regel voor $HOST in $CF_CONFIG"
-if grep -qE "^[[:space:]]*-[[:space:]]*hostname:[[:space:]]*$HOST[[:space:]]*$" "$CF_CONFIG"; then
+if grep -qE "^[[:space:]]*-[[:space:]]*hostname:[[:space:]]*${HOST}[[:space:]]*\$" "$CF_CONFIG"; then
   info "Staat er al; niets gewijzigd."
 else
   backup="$CF_CONFIG.bak.$(date +%Y%m%d-%H%M%S)"

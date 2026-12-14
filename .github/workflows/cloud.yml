@@ -249,6 +249,10 @@ jobs:
           python-version: "3.11"
       - run: pip install flask waitress websockets cryptography
       - name: Rooktest (wegwerp-PostgreSQL, API, nep-OpenRouter, gesimuleerde slingbag)
+        env:
+          # De trends rekenen per dag in de tijdzone van de organisatie (Amsterdam); de test kiest
+          # "vandaag" in de lokale tijdzone. Op de runner (UTC) liepen die twee uit elkaar.
+          TZ: Europe/Amsterdam
         run: |
           export PATH="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1):$PATH"
           PYTHON=python cloud/e2e/rooktest.sh
