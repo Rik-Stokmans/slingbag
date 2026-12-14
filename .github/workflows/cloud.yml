@@ -21,6 +21,11 @@ on:
       - "docs/protocol*"
       - ".github/workflows/cloud.yml"
   workflow_call:
+    inputs:
+      rooktest:
+        description: "Ook de rooktest van het hele platform draaien"
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       rooktest:
@@ -231,10 +236,7 @@ jobs:
     name: Rooktest van het hele platform
     # Altijd op de branches van het platform en bij handmatig starten met rooktest = true:
     # API, wegwerp-PostgreSQL, nep-OpenRouter en een gesimuleerde slingbag (geen echte AI).
-    if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.rooktest) ||
-      github.event_name == 'workflow_call' ||
-      github.event_name == 'push'
+    if: ${{ inputs.rooktest || github.event_name == 'push' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
