@@ -460,6 +460,9 @@ Regels:
 
 // Ask beantwoordt een vraag met de vaste tools, binnen MaxToolSteps modelaanroepen.
 func (s *Service) Ask(ctx context.Context, scope db.Scope, question, onlyClient string) (Answer, error) {
+	if s.Demo {
+		return s.demoAsk(ctx, scope, question, onlyClient)
+	}
 	settings, err := s.settings(ctx, scope)
 	if err != nil {
 		return Answer{}, err

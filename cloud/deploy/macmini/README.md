@@ -233,3 +233,7 @@ Op 7 december 2026 is zo'n testinstantie op deze Mac mini opgezet: de gezondheid
 - PostgreSQL van Homebrew staat standaard op `trust` voor verbindingen vanaf de Mac zelf; de wachtwoorden worden dan niet gecontroleerd. PostgreSQL luistert alleen op `localhost`, dus vanaf het netwerk kan niemand erbij.
 - De diensten draaien alleen terwijl je ingelogd bent (LaunchAgent).
 - Eén instantie van de API: de pogingenlimiet en de live-verbindingen staan in het geheugen van dat ene proces.
+
+## Trend-demogegevens en demo-analyse
+
+`seed-trends.sh` (door `setup.sh` aangeroepen) vult alleen de organisatie Demo Zorg met 6 verzonnen cliënten, 8 weken historie, patronen met suggesties, weekoverzichten en opgeslagen vragen (programma `cloud/api/cmd/demoseed`, code in `internal/demodata`). Idempotent; `seed-trends.sh --reset-demo` wist de gegevens van alleen Demo Zorg en bouwt ze opnieuw op (gebruikt de eigenaarsrol uit `MIGRATE_DATABASE_URL`). Zonder `OPENROUTER_API_KEY` draait de trendomgeving in demo-modus: weekoverzichten en vraagbox tonen opgeslagen analyses met het label "demo-analyse"; met een sleutel gebruikt de API de echte AI.

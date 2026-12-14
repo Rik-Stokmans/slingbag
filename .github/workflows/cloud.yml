@@ -218,6 +218,30 @@ jobs:
         run: |
           node cloud/deploy/macmini/seed-demo.mjs http://127.0.0.1:8180
           node cloud/deploy/macmini/seed-demo.mjs http://127.0.0.1:8180 | grep -q "staan er al"
+      - name: Trend-demogegevens (8 weken historie, patronen, demo-analyse), idempotent en met reset
+        working-directory: cloud/api
+        env:
+          MIGRATE_DATABASE_URL: postgres://slingbag_owner@localhost:5432/slingbag?sslmode=disable
+        run: |
+          go build -o "$RUNNER_TEMP/demoseed" ./cmd/demoseed
+          "$RUNNER_TEMP/demoseed" | tee "$RUNNER_TEMP/seed.txt"
+          grep -q "demogegevens klaar" "$RUNNER_TEMP/seed.txt"
+          "$RUNNER_TEMP/demoseed" | grep -q "staan er al"
+          "$RUNNER_TEMP/demoseed" --reset-demo | grep -q "demogegevens klaar"
+      - name: De trendomgeving toont de demo-analyse (zonder AI-sleutel)
+        run: |
+          api=http://127.0.0.1:8180
+          token="$(curl -fsS -X POST $api/v1/auth/dev/login -H 'Content-Type: application/json' \
+            -d '{"email":"begeleider@demozorg.example","org_slug":"demo-zorg","password":"'"$DEMO_PASSWORD"'"}' | jq -r .token)"
+          auth="Authorization: Bearer $token"
+          test "$(curl -fsS -H "$auth" $api/v1/clients | jq '.items | length')" -ge 6
+          test "$(curl -fsS -H "$auth" "$api/v1/trends/patterns" | jq '.items | length')" -ge 5
+          client="$(curl -fsS -H "$auth" $api/v1/clients | jq -r '.items[] | select(.code == "C-0001") | .id')"
+          test "$(curl -fsS -H "$auth" $api/v1/trends/clients/$client/digests | jq '[.items[] | select(.model == "demo-analyse")] | length')" -ge 6
+          answer="$(curl -fsS -H "$auth" -X POST $api/v1/trends/questions -H 'Content-Type: application/json' \
+            -d '{"question":"Op welk moment van de dag wordt de hulpknop het meest gebruikt?"}')"
+          test "$(echo "$answer" | jq -r .model)" = "demo-analyse"
+          echo "$answer" | jq -r .answer | grep -q avond
       - name: Inloggen werkt alleen met het wachtwoord en alleen voor demomedewerkers
         run: |
           login() {

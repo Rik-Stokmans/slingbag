@@ -5,7 +5,7 @@ import { budgetTexts, isBudgetOp, isPaused, useAiBudget } from "../../api/budget
 import type { Schemas } from "../../api/client";
 import { unwrap, useAction, useLoad } from "../../api/useApi";
 import { useAuth } from "../../auth/AuthContext";
-import { ActionFeedback, Field, LoadGate, Section } from "../../components/ui";
+import { ActionFeedback, DemoAnalysisLabel, Field, LoadGate, Section, isDemoAnalysis } from "../../components/ui";
 import { formatDateTime } from "../../lib/format";
 
 const toolLabels: Record<string, string> = {
@@ -17,7 +17,24 @@ const toolLabels: Record<string, string> = {
   begeleiderhulp_per_stap: "begeleiderhulp per stap",
 };
 
-const examples = ["Op welke tijden wordt de hulpknop het meest gebruikt?", "Waarover gaan de meeste vragen?", "Bij welke stap is het vaakst begeleiderhulp nodig?"];
+const toolNames: Record<string, string> = {
+  clienten_lijst: "gesprekken per cliënt",
+  client_trend: "verloop per dag of week",
+  periodes_vergelijken: "twee periodes vergeleken",
+  top_categorieen: "onderwerpen en uitkomsten",
+  herhaalde_vragen: "herhaalde vragen",
+};
+
+const orgExamples = [
+  "Op welk moment van de dag wordt de hulpknop het meest gebruikt?",
+  "Bij welke cliënten neemt het gebruik van de hulpknop het meest toe?",
+  "Welke vragen komen het vaakst terug?",
+];
+const clientExamples = [
+  "Neemt het gebruik van de hulpknop in de avond toe?",
+  "Wordt de slingbag in het weekend vaker vergeten of laten liggen?",
+  "Heeft de aanpassing van de koffie-activiteit geholpen?",
+];
 
 export function QuestionBox({ clientId, clientName }: { clientId: string | null; clientName?: string | undefined }) {
   const { api } = useAuth();
@@ -66,7 +83,7 @@ export function QuestionBox({ clientId, clientName }: { clientId: string | null;
           {(p) => <textarea {...p} rows={2} value={question} onChange={(e) => setQuestion(e.target.value)} maxLength={1000} />}
         </Field>
         <div className="examples" aria-label="Voorbeeldvragen">
-          {examples.map((example) => (
+          {(clientId ? clientExamples : orgExamples).map((example) => (
             <button key={example} type="button" className="chip" onClick={() => setQuestion(example)}>
               {example}
             </button>
@@ -97,8 +114,9 @@ export function QuestionBox({ clientId, clientName }: { clientId: string | null;
                     <ToolCalls calls={q.tool_calls ?? []} />
                     <p className="muted small">
                       {formatDateTime(q.created_at)}
-                      {q.model && ` · ${q.model}`}
+                      {q.model && !isDemoAnalysis(q.model) && ` · ${q.model}`}
                     </p>
+                    {isDemoAnalysis(q.model) && <DemoAnalysisLabel />}
                   </div>
                 </li>
               ))}
@@ -114,7 +132,7 @@ function ToolCalls({ calls }: { calls: Schemas["TrendToolCall"][] }) {
   if (!calls.length) return null;
   return (
     <p className="muted small">
-      Gebruikte cijfers: {calls.map((c) => toolLabels[c.tool] ?? c.tool).join(", ")}
+      Gebruikte cijfers: {calls.map((c) => toolLabels[c.tool] ?? toolNames[c.tool] ?? c.tool).join(", ")}
       {calls[0]?.arguments && typeof calls[0].arguments.dagen === "number" && ` (laatste ${calls[0].arguments.dagen} dagen)`}
     </p>
   );
