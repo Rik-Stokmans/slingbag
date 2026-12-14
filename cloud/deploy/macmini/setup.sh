@@ -22,6 +22,11 @@
 #   SLINGBAG_HTTP_PORT   HTTP-poort (CA-certificaat, doorsturen)  standaard 80
 #   SLINGBAG_API_PORT    poort van de API op 127.0.0.1            standaard 8180
 #   SLINGBAG_PG_HOST, SLINGBAG_PG_PORT   PostgreSQL               standaard 127.0.0.1, 5432
+#   SLINGBAG_TUNNEL_PORT poort op 127.0.0.1 voor cloudflared        standaard 8190
+#   SLINGBAG_PUBLIC_HOST publieke hostnaam via de tunnel (alleen     standaard leeg
+#                        voor de weergave in status.sh)
+#   SLINGBAG_DEMO        aan = demo-omgeving: demo-login met wachtwoord, demo-organisatie en
+#                        voorbeeldgegevens; uit = open ontwikkel-login   standaard aan
 #   SLINGBAG_NEP_OPENROUTER_PORT  alleen voor een testinstantie: de API praat dan met
 #                        cloud/e2e/nep_openrouter.py op deze poort (rooktest.sh)
 set -euo pipefail
@@ -33,7 +38,7 @@ START=1
 for arg in "$@"; do
   case "$arg" in
     --zonder-start) START=0 ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
     *) fout "Onbekende optie: $arg" ;;
   esac
 done
@@ -47,7 +52,7 @@ info "go $(go env GOVERSION), node $(node --version), $(caddy version | cut -d' 
 # --- instellingen bepalen --------------------------------------------------------------------
 CONFIG_VARS="SLINGBAG_DB SLINGBAG_LABEL SLINGBAG_HOSTNAME SLINGBAG_EXTRA_HOSTS SLINGBAG_LAN_IP
 SLINGBAG_HTTPS_PORT SLINGBAG_HTTP_PORT SLINGBAG_API_PORT SLINGBAG_PG_HOST SLINGBAG_PG_PORT
-SLINGBAG_NEP_OPENROUTER_PORT"
+SLINGBAG_NEP_OPENROUTER_PORT SLINGBAG_TUNNEL_PORT SLINGBAG_PUBLIC_HOST SLINGBAG_DEMO"
 for v in $CONFIG_VARS; do
   if [ -n "${!v+x}" ]; then printf -v "MEEGEGEVEN_$v" '%s' "${!v}"; else printf -v "MEEGEGEVEN_$v" '%s' "__niet__"; fi
 done
@@ -75,13 +80,19 @@ default_host="$(scutil --get LocalHostName 2>/dev/null || hostname -s)"
 : "${SLINGBAG_PG_HOST:=127.0.0.1}"
 : "${SLINGBAG_PG_PORT:=5432}"
 : "${SLINGBAG_NEP_OPENROUTER_PORT:=}"
+: "${SLINGBAG_TUNNEL_PORT:=8190}"
+: "${SLINGBAG_PUBLIC_HOST:=}"
+: "${SLINGBAG_DEMO:=aan}"
 SLINGBAG_HOSTNAME="$(printf '%s' "$SLINGBAG_HOSTNAME" | tr '[:upper:]' '[:lower:]')"
 
 [[ "$SLINGBAG_DB" =~ ^[a-z][a-z0-9_]{0,40}$ ]] || fout "SLINGBAG_DB: alleen kleine letters, cijfers en _ (kreeg $SLINGBAG_DB)."
 [[ "$SLINGBAG_LABEL" =~ ^[A-Za-z0-9.-]+$ ]] || fout "SLINGBAG_LABEL: alleen letters, cijfers, punten en streepjes."
-for p in SLINGBAG_HTTPS_PORT SLINGBAG_HTTP_PORT SLINGBAG_API_PORT SLINGBAG_PG_PORT; do
+for p in SLINGBAG_HTTPS_PORT SLINGBAG_HTTP_PORT SLINGBAG_API_PORT SLINGBAG_PG_PORT SLINGBAG_TUNNEL_PORT; do
   [[ "${!p}" =~ ^[0-9]{1,5}$ ]] || fout "$p moet een poortnummer zijn."
 done
+[[ "$SLINGBAG_DEMO" =~ ^(aan|uit)$ ]] || fout "SLINGBAG_DEMO: kies aan of uit."
+[[ -z "$SLINGBAG_PUBLIC_HOST" || "$SLINGBAG_PUBLIC_HOST" =~ ^[a-z0-9.-]+$ ]] \
+  || fout "SLINGBAG_PUBLIC_HOST: alleen een hostnaam, bijvoorbeeld slingbag.rikstokmans.com."
 OWNER_ROLE="${SLINGBAG_DB}_owner"
 API_ROLE="${SLINGBAG_DB}_api"
 API_LABEL="$SLINGBAG_LABEL.api"
@@ -99,6 +110,7 @@ poort_vrij() {
 poort_vrij "$SLINGBAG_API_PORT" "$API_LABEL"
 poort_vrij "$SLINGBAG_HTTPS_PORT" "$CADDY_LABEL"
 poort_vrij "$SLINGBAG_HTTP_PORT" "$CADDY_LABEL"
+poort_vrij "$SLINGBAG_TUNNEL_PORT" "$CADDY_LABEL"
 
 # --- geheimen ----------------------------------------------------------------------------------
 stap "Geheimen in $ENV_FILE"
@@ -113,6 +125,20 @@ fi
 [ -n "${DEV_TOKEN_SECRET:-}" ] || { DEV_TOKEN_SECRET="$(openssl rand -hex 32)"; nieuw=1; }
 [ -n "${DB_OWNER_PASSWORD:-}" ] || { DB_OWNER_PASSWORD="$(openssl rand -hex 24)"; nieuw=1; }
 [ -n "${DB_API_PASSWORD:-}" ] || { DB_API_PASSWORD="$(openssl rand -hex 24)"; nieuw=1; }
+# Een testinstantie voor de rooktest gebruikt de open ontwikkel-login; die kent geen demo-modus.
+[ -z "$SLINGBAG_NEP_OPENROUTER_PORT" ] || SLINGBAG_DEMO=uit
+if [ "$SLINGBAG_DEMO" = "aan" ]; then
+  # Gedeeld wachtwoord van de demo-omgeving (minstens 12 tekens). Zelf kiezen kan ook: geef
+  # DEMO_PASSWORD mee bij de eerste installatie of zet het in ~/slingbag-cloud/env.
+  if [ -z "${DEMO_PASSWORD:-}" ]; then
+    DEMO_PASSWORD="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | cut -c1-18)"; nieuw=1
+  fi
+  [ "${#DEMO_PASSWORD}" -ge 12 ] || fout "DEMO_PASSWORD moet minstens 12 tekens hebben."
+  DEMO_SEED=1
+else
+  DEMO_PASSWORD=""
+  DEMO_SEED=""
+fi
 : "${OPENROUTER_API_KEY:=}"
 : "${OPENROUTER_BASE_URL:=https://openrouter.ai/api/v1}"
 : "${TRENDS_SCHEDULER:=aan}"
@@ -141,7 +167,11 @@ schrijf_env() {
       printf 'CADDY_BIN=%q\n' "$(command -v caddy)"
       echo
       echo "# Go-API (zie cloud/api/README.md). Alleen de ontwikkel-login bestaat; daarom dev."
+      echo "# Met SLINGBAG_DEMO=aan staat daar een demowachtwoord voor (DEMO_PASSWORD): alleen de"
+      echo "# demomedewerkers kunnen dan inloggen, niemand kan zelf een organisatie of rol maken."
       echo "API_ENV=dev"
+      printf 'DEMO_PASSWORD=%q\n' "$DEMO_PASSWORD"
+      printf 'DEMO_SEED=%q\n' "$DEMO_SEED"
       printf 'HTTP_ADDR=%q\n' "127.0.0.1:$SLINGBAG_API_PORT"
       printf 'API_PUBLIC_URL=%q\n' "$API_PUBLIC_URL"
       echo "TRUST_PROXY_HEADERS=1"
@@ -217,7 +247,9 @@ if [ ! -f "$WEB/node_modules/.package-lock.json" ] || ! cmp -s "$WEB/package-loc
   (cd "$WEB" && npm ci --no-audit --no-fund --loglevel=error)
 fi
 # VITE_API_BASE leeg: de web-app praat met /v1 op hetzelfde adres; Caddy stuurt dat naar de API.
-(cd "$WEB" && VITE_API_BASE="" VITE_API_MODE=echt VITE_AUTH_MODE=dev npm run build --silent)
+web_auth=dev
+[ "$SLINGBAG_DEMO" = "aan" ] && web_auth=demo
+(cd "$WEB" && VITE_API_BASE="" VITE_API_MODE=echt VITE_AUTH_MODE="$web_auth" npm run build --silent)
 rsync -a --delete "$WEB/dist/" "$SLINGBAG_HOME/web/"
 info "Geïnstalleerd: $SLINGBAG_HOME/web"
 
@@ -291,6 +323,11 @@ done
 echo
 curl -fsS -o /dev/null "http://127.0.0.1:$SLINGBAG_API_PORT/readyz" \
   || fout "De API is niet gereed. Bekijk $SLINGBAG_HOME/logs/api.log (cloud/deploy/macmini/logs.sh api)."
+if [ "$SLINGBAG_DEMO" = "aan" ]; then
+  stap "Demo-organisatie en voorbeeldgegevens (veilig om opnieuw te draaien)"
+  DEMO_PASSWORD="$DEMO_PASSWORD" node "$MACMINI_DIR/seed-demo.mjs" "http://127.0.0.1:$SLINGBAG_API_PORT" \
+    || fout "De demo-gegevens konden niet gemaakt worden; zie $SLINGBAG_HOME/logs/api.log."
+fi
 printf '    Wachten op Caddy'
 for _ in $(seq 1 60); do
   if [ -f "$(root_ca)" ] && curl -fsS -o /dev/null --cacert "$(root_ca)" \

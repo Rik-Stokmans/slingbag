@@ -1,7 +1,10 @@
 name: cloud
 
-# Controles voor het cloudplatform (cloud/, infra/, docs/protocol*). Los van tests.yml, beta.yml en
-# release.yml: die blijven alleen over de Python-code van de slingbag gaan. Er wordt niets uitgerold.
+# Controles voor het cloudplatform (cloud/, infra/, docs/protocol*): Go-API (vet, tests met
+# PostgreSQL, race detector, dekking, image), golangci-lint, web-app (contract, typecheck, tests,
+# productiebouw) en Bicep. Los van tests.yml, beta.yml en release.yml: die gaan over de Python-code
+# van de slingbag. Uitrollen naar de Mac mini gebeurt in deploy-macmini.yml, dat deze workflow
+# eerst aanroept (workflow_call).
 on:
   pull_request:
     paths:
@@ -10,12 +13,14 @@ on:
       - "docs/protocol*"
       - ".github/workflows/cloud.yml"
   push:
-    branches: [main, testing]
+    # main en testing lopen via deploy-macmini.yml, dat deze workflow aanroept.
+    branches: [slingbag-platform, "warroom/**"]
     paths:
       - "cloud/**"
       - "infra/**"
       - "docs/protocol*"
       - ".github/workflows/cloud.yml"
+  workflow_call:
   workflow_dispatch:
     inputs:
       rooktest:
@@ -27,7 +32,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: cloud-${{ github.ref }}
+  group: cloud-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -65,8 +70,19 @@ jobs:
       - name: Opmaak (gofmt)
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
-      - name: Tests (met race detector)
-        run: go test -race -count=1 ./...
+      - name: Tests (met race detector en dekking)
+        run: go test -race -count=1 -coverprofile=coverage.out -covermode=atomic ./...
+      - name: Dekking samenvatten
+        run: |
+          go tool cover -func=coverage.out | tail -n 1 | tee -a "$GITHUB_STEP_SUMMARY"
+          go tool cover -html=coverage.out -o coverage.html
+      - uses: actions/upload-artifact@v5
+        with:
+          name: go-dekking
+          path: |
+            cloud/api/coverage.out
+            cloud/api/coverage.html
+          retention-days: 14
       - name: Image bouwen (niet pushen)
         env:
           DOCKER_BUILDKIT: "1"
@@ -83,7 +99,8 @@ jobs:
           cache-dependency-path: cloud/api/go.sum
       - uses: golangci/golangci-lint-action@v8
         with:
-          version: v2.6.2
+          # Moet met Go 1.26 of nieuwer gebouwd zijn (go.mod vraagt Go 1.26); v2.6.2 was dat niet.
+          version: v2.16.0
           working-directory: cloud/api
 
   web:
@@ -109,6 +126,11 @@ jobs:
           # Adres van de API in Azure; leeg = zelfde origin.
           VITE_API_BASE: ${{ vars.SLINGBAG_API_BASE }}
         run: npm run build
+      - uses: actions/upload-artifact@v5
+        with:
+          name: web-dist
+          path: cloud/web/dist
+          retention-days: 14
 
   infra:
     name: Bicep controleren
@@ -121,9 +143,98 @@ jobs:
           az bicep build --file infra/main.bicep --stdout > /dev/null
           az bicep lint --file infra/main.bicep
 
+  scripts:
+    name: Shellscripts van de Mac mini-installatie
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Syntaxis (bash -n) en shellcheck
+        run: |
+          for f in scripts/*.sh cloud/deploy/macmini/*.sh; do bash -n "$f"; done
+          shellcheck -S warning scripts/*.sh cloud/deploy/macmini/*.sh
+      - name: Caddyfile controleren (caddy validate, met voorbeeldwaarden)
+        run: |
+          docker run --rm -v "$PWD/cloud/deploy/macmini/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            -e SLINGBAG_HOME=/tmp/slingbag -e SLINGBAG_HTTP_PORT=80 -e SLINGBAG_HTTPS_PORT=443 \
+            -e SLINGBAG_API_PORT=8180 -e SLINGBAG_TUNNEL_PORT=8190 \
+            -e "SLINGBAG_SITES=https://mac.local, https://192.168.1.10" \
+            caddy:2 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+  demo:
+    name: Demo-omgeving (API met demo-login, seed en voorbeeldgegevens)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      # Wegwerpwaarden voor alleen deze job; geen echte geheimen.
+      DEMO_PASSWORD: ci-demo-wachtwoord-123
+      PGBASE: postgres://postgres@localhost:5432
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cloud/api/go.mod
+          cache-dependency-path: cloud/api/go.sum
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - name: Database en rollen zoals op de Mac mini
+        run: |
+          psql "$PGBASE/postgres" -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE slingbag_app NOLOGIN" \
+            -c "CREATE ROLE slingbag_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS" \
+            -c "CREATE ROLE slingbag_api LOGIN NOSUPERUSER NOBYPASSRLS IN ROLE slingbag_app" \
+            -c "CREATE DATABASE slingbag OWNER slingbag_owner ENCODING 'UTF8' TEMPLATE template0"
+      - name: API bouwen en starten met demo-login
+        working-directory: cloud/api
+        run: |
+          go build -o "$RUNNER_TEMP/slingbag-api" ./cmd/api
+          API_ENV=dev HTTP_ADDR=127.0.0.1:8180 LOG_FORMAT=text \
+            MIGRATE_DATABASE_URL="postgres://slingbag_owner@localhost:5432/slingbag?sslmode=disable" \
+            DATABASE_URL="postgres://slingbag_api@localhost:5432/slingbag?sslmode=disable" \
+            DEV_TOKEN_SECRET="$(openssl rand -hex 32)" DEMO_PASSWORD="$DEMO_PASSWORD" DEMO_SEED=1 \
+            CLOUD_SIGNING_KEY="$(openssl rand -hex 32)" CLOUD_SIGNING_KEY_ID=ci \
+            nohup "$RUNNER_TEMP/slingbag-api" > "$RUNNER_TEMP/api.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8180/readyz && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/api.log"
+          exit 1
+      - name: Voorbeeldgegevens vullen (en een tweede keer: niets dubbel)
+        run: |
+          node cloud/deploy/macmini/seed-demo.mjs http://127.0.0.1:8180
+          node cloud/deploy/macmini/seed-demo.mjs http://127.0.0.1:8180 | grep -q "staan er al"
+      - name: Inloggen werkt alleen met het wachtwoord en alleen voor demomedewerkers
+        run: |
+          login() {
+            curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8180/v1/auth/dev/login \
+              -H 'Content-Type: application/json' -d "$1"
+          }
+          test "$(login '{"email":"lezer@demozorg.example","org_slug":"demo-zorg","role":"admin","password":"'"$DEMO_PASSWORD"'"}')" = 200
+          test "$(login '{"email":"lezer@demozorg.example","org_slug":"demo-zorg","role":"admin","password":"fout"}')" = 401
+          test "$(login '{"email":"nieuw@example.org","org_slug":"mijn-org","role":"admin","password":"'"$DEMO_PASSWORD"'"}')" = 401
+          test "$(login '{"email":"nieuw@example.org","org_slug":"mijn-org","role":"admin"}')" = 401
+      - name: Logboek van de API bij een fout
+        if: failure()
+        run: cat "$RUNNER_TEMP/api.log"
+
   rooktest:
-    name: Rooktest (handmatig)
-    if: github.event_name == 'workflow_dispatch' && inputs.rooktest
+    name: Rooktest van het hele platform
+    # Altijd op de branches van het platform en bij handmatig starten met rooktest = true:
+    # API, wegwerp-PostgreSQL, nep-OpenRouter en een gesimuleerde slingbag (geen echte AI).
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.rooktest) ||
+      github.event_name == 'workflow_call' ||
+      github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

@@ -71,6 +71,25 @@ ws_status="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 --http1.1 --c
   "$(https_url "$SLINGBAG_HOSTNAME")/v1/live/ws" 2>/dev/null)"
 if [ "$ws_status" = "401" ]; then ok "WebSocket /v1/live/ws bereikt de API (401 zonder token)"; else nok "WebSocket /v1/live/ws gaf $ws_status (verwacht 401)"; fi
 
+# De ingang voor cloudflared (gewone HTTP op 127.0.0.1).
+TUNNEL="http://127.0.0.1:${SLINGBAG_TUNNEL_PORT:-8190}"
+check "Tunnelingang $TUNNEL: /readyz" curl -fsS --max-time 5 "$TUNNEL/readyz"
+check "Tunnelingang: web-app (index.html)" test -n "$(curl -fsS --max-time 5 "$TUNNEL/" | grep '<div id="root"')"
+check "Tunnelingang luistert alleen op 127.0.0.1" test -z "$(lsof -nP -iTCP:"${SLINGBAG_TUNNEL_PORT:-8190}" -sTCP:LISTEN 2>/dev/null \
+  | awk 'NR > 1 && $9 !~ /^127\.0\.0\.1:/')"
+check "Tunnelingang geeft het rootcertificaat niet weg" test -z "$(curl -s --max-time 5 "$TUNNEL/slingbag-ca.crt" | grep 'BEGIN CERTIFICATE')"
+if [ -n "${DEMO_PASSWORD:-}" ]; then
+  # Demo-omgeving: inloggen zonder (goed) wachtwoord en als onbekende medewerker moet geweigerd worden.
+  demo_status() {
+    curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST "$API/v1/auth/dev/login" \
+      -H 'Content-Type: application/json' -d "$1"
+  }
+  check "Demo: inloggen zonder wachtwoord wordt geweigerd" \
+    test "$(demo_status '{"email":"beheerder@demozorg.example","org_slug":"demo-zorg","role":"admin"}')" = "401"
+  check "Demo: onbekende medewerker krijgt geen eigen organisatie" \
+    test "$(demo_status '{"email":"x@example.org","org_slug":"geen-demo","role":"admin"}')" = "401"
+fi
+
 http_status="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$SLINGBAG_HTTP_PORT/slingbag-ca.crt" 2>/dev/null)"
 if [ "$http_status" = "200" ]; then ok "rootcertificaat via HTTP (/slingbag-ca.crt)"; else nok "rootcertificaat via HTTP gaf $http_status"; fi
 

@@ -1,0 +1,43 @@
+name: deploy-macmini
+
+# CD: na een push naar testing eerst alle controles (cloud.yml: Go, web, Bicep, scripts, demo, rooktest
+# en tests.yml: Python), daarna uitrollen op de Mac mini via de self-hosted runner van deze repository
+# (scripts/register-runner.sh). Handmatig starten kan ook, voor een andere branch of opnieuw uitrollen.
+#
+# Veiligheid: dit is een publieke repository en de runner is de Mac mini zelf. Daarom draait deze
+# workflow nooit op pull_request, en alleen vanaf branches van de eigenaar. De uitrol-job draait pas
+# als de repositoryvariabele MACMINI_DEPLOY op "true" staat (zet register-runner.sh).
+on:
+  push:
+    branches: [testing]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-macmini
+  cancel-in-progress: false
+
+jobs:
+  cloud:
+    uses: ./.github/workflows/cloud.yml
+  tests:
+    uses: ./.github/workflows/tests.yml
+
+  deploy:
+    name: Uitrollen op de Mac mini
+    needs: [cloud, tests]
+    if: vars.MACMINI_DEPLOY == 'true'
+    runs-on: [self-hosted, macOS, slingbag-macmini]
+    timeout-minutes: 30
+    environment: macmini
+    steps:
+      - uses: actions/checkout@v5
+      - name: Bouwen, installeren en herstarten (setup.sh; geheimen en gegevens blijven staan)
+        run: cloud/deploy/macmini/update.sh --zonder-pull
+      - name: Gezondheidscontrole
+        run: cloud/deploy/macmini/gezondheid.sh
+      - name: Publieke URL
+        if: vars.SLINGBAG_PUBLIC_URL != ''
+        run: curl -fsS --max-time 20 "${{ vars.SLINGBAG_PUBLIC_URL }}/healthz"
