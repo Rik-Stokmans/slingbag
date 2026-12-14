@@ -70,6 +70,7 @@ DATABASE_URL="postgres://slingbag_api:rooktest@127.0.0.1:$PGPORT/slingbag?sslmod
 MIGRATE_DATABASE_URL="postgres://postgres@127.0.0.1:$PGPORT/slingbag?sslmode=disable" \
 CLOUD_SIGNING_KEY="$SIGNING_KEY" CLOUD_SIGNING_KEY_ID="rooktest-1" \
 LOG_FORMAT=text TRENDS_SCHEDULER=uit \
+AI_DEVICE_RATE_PER_MIN=6000 AI_DEVICE_BURST=500 \
 OPENROUTER_API_KEY="nep-sleutel-rooktest" OPENROUTER_BASE_URL="http://127.0.0.1:$ORPORT/api/v1" \
   "$WORK/api" >"$WORK/api.log" 2>&1 &
 API_PID=$!

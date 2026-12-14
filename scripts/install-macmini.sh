@@ -33,7 +33,7 @@ for arg in "$@"; do
 done
 
 if [ "$DNS" = 1 ]; then
-  exec "$MACMINI/cloudflare-tunnel.sh" --dns
+  exec bash "$MACMINI/cloudflare-tunnel.sh" --dns
 fi
 
 echo "==> Benodigdheden"
@@ -56,13 +56,14 @@ if ! pg_isready -q -h 127.0.0.1 -p 5432; then
   for _ in $(seq 1 30); do pg_isready -q -h 127.0.0.1 -p 5432 && break; sleep 1; done
 fi
 
-"$MACMINI/setup.sh"
+# Met bash aangeroepen, zodat het ook werkt als de uitvoerbit na het uitpakken ontbreekt.
+bash "$MACMINI/setup.sh"
 
 if [ "$TUNNEL" = 1 ]; then
-  "$MACMINI/cloudflare-tunnel.sh"
+  bash "$MACMINI/cloudflare-tunnel.sh"
 fi
 
-"$MACMINI/toon-demo-login.sh"
+bash "$MACMINI/toon-demo-login.sh"
 
 cat <<EOF
 
