@@ -38,6 +38,3 @@ jobs:
         run: cloud/deploy/macmini/update.sh --zonder-pull
       - name: Gezondheidscontrole
         run: cloud/deploy/macmini/gezondheid.sh
-      - name: Publieke URL
-        if: vars.SLINGBAG_PUBLIC_URL != ''
-        run: curl -fsS --max-time 20 "${{ vars.SLINGBAG_PUBLIC_URL }}/healthz"

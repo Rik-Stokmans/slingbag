@@ -214,7 +214,7 @@ jobs:
           done
           cat "$RUNNER_TEMP/api.log"
           exit 1
-      - name: Voorbeeldgegevens vullen (en een tweede keer: niets dubbel)
+      - name: Voorbeeldgegevens vullen, en een tweede keer zonder dubbele gegevens
         run: |
           node cloud/deploy/macmini/seed-demo.mjs http://127.0.0.1:8180
           node cloud/deploy/macmini/seed-demo.mjs http://127.0.0.1:8180 | grep -q "staan er al"
