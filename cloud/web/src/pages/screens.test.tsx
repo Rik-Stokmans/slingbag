@@ -86,7 +86,7 @@ describe("Sjablonen", () => {
 
     await user.click(within(list).getByRole("link", { name: "Koffie zetten" }));
     expect(await screen.findByRole("heading", { name: "Koffie zetten", level: 1 })).toBeInTheDocument();
-    const publish = screen.getByRole("button", { name: "Publiceren als versie 3" });
+    const publish = await screen.findByRole("button", { name: "Publiceren als versie 3" });
     expect(publish).toBeDisabled();
 
     const step = screen.getByLabelText("Tekst stap 1");
