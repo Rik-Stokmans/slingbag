@@ -37,6 +37,22 @@ func TestProdRequiresSettings(t *testing.T) {
 	}
 }
 
+func TestDemoSettings(t *testing.T) {
+	c, err := Load(env(map[string]string{"DEMO_PASSWORD": "een-lang-wachtwoord", "DEMO_SEED": "1"}))
+	if err != nil || c.DemoPassword != "een-lang-wachtwoord" || !c.DemoSeed {
+		t.Fatalf("demo: %+v %v", c, err)
+	}
+	mustFail := func(name string, vars map[string]string) {
+		t.Helper()
+		if _, err := Load(env(vars)); err == nil || !strings.Contains(err.Error(), "DEMO_") {
+			t.Errorf("%s moet falen met een DEMO_-melding: %v", name, err)
+		}
+	}
+	mustFail("te kort wachtwoord", map[string]string{"DEMO_PASSWORD": "kort"})
+	mustFail("seed zonder wachtwoord", map[string]string{"DEMO_SEED": "1"})
+	mustFail("demo in prod", map[string]string{"API_ENV": "prod", "DEMO_PASSWORD": "een-lang-wachtwoord"})
+}
+
 func TestParsing(t *testing.T) {
 	c, err := Load(env(map[string]string{
 		"API_ENV": "prod", "DATABASE_URL": "postgres://x", "OIDC_ISSUER": "https://login.example/tenant/v2.0/",

@@ -2196,6 +2196,12 @@ components:
         org_slug: { type: string, pattern: "^[a-z0-9][a-z0-9-]{1,62}$" }
         org_name: { type: string, maxLength: 120 }
         role: { $ref: "#/components/schemas/Role" }
+        password:
+          type: string
+          maxLength: 200
+          description: |
+            Alleen in een demo-omgeving (DEMO_PASSWORD gezet): het gedeelde demowachtwoord. Dan maakt de
+            login niets aan; je logt in als een bestaande medewerker en de rol komt uit de database.
     DevLoginResponse:
       type: object
       required: [token, expires_at, identity]

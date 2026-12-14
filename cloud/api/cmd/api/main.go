@@ -152,6 +152,16 @@ func setup(ctx context.Context, cfg config.Config, log *slog.Logger) (*app.Deps,
 		d.Dev = auth.NewDevIssuer(cfg.DevTokenSecret)
 		staff.Dev = d.Dev
 		log.Warn("ontwikkel-login staat aan (API_ENV=" + cfg.Env + ")")
+		if cfg.DemoPassword != "" {
+			d.Dev.EnableDemo(cfg.DemoPassword)
+			log.Info("demo-omgeving: inloggen alleen met het demowachtwoord als bestaande medewerker")
+			if cfg.DemoSeed && d.DB != nil {
+				if err := auth.SeedDemo(ctx, d.DB, log); err != nil {
+					cleanup()
+					return nil, func() {}, fmt.Errorf("demo-gegevens maken: %w", err)
+				}
+			}
+		}
 	}
 	d.Auth = staff
 	return d, cleanup, nil

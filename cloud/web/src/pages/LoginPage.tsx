@@ -28,6 +28,10 @@ export function LoginPage() {
     );
   }
 
+  if (mode === "demo") {
+    return <DemoLogin from={from} />;
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -67,6 +71,78 @@ export function LoginPage() {
               </option>
             ))}
           </select>
+        </label>
+        {error && (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        )}
+        <button type="submit" disabled={busy}>
+          {busy ? "Bezig met inloggen…" : "Inloggen"}
+        </button>
+      </form>
+    </section>
+  );
+}
+
+/** Demomedewerkers van de demo-organisatie (zie SeedDemo in de API): één per rol. */
+export const demoAccounts: { role: Role; email: string }[] = [
+  { role: "admin", email: "beheerder@demozorg.example" },
+  { role: "begeleider", email: "begeleider@demozorg.example" },
+  { role: "alleen_lezen", email: "lezer@demozorg.example" },
+];
+const DEMO_ORG = "demo-zorg";
+
+/** Inloggen in de demo-omgeving: kies een rol en vul het demowachtwoord in. */
+function DemoLogin({ from }: { from: string }) {
+  const { devLogin } = useAuth();
+  const navigate = useNavigate();
+  const [role, setRole] = useState<Role>("admin");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const account = demoAccounts.find((a) => a.role === role) ?? demoAccounts[0]!;
+    setBusy(true);
+    setError(null);
+    try {
+      await devLogin({ email: account.email, org_slug: DEMO_ORG, role, password });
+      navigate(from, { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Inloggen is niet gelukt.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="login">
+      <h1>Inloggen</h1>
+      <p className="intro">
+        Demo-omgeving met de organisatie Demo Zorg. Kies een rol en vul het demowachtwoord in.
+      </p>
+      <form onSubmit={submit} noValidate>
+        <label>
+          Rol
+          <select value={role} onChange={(e) => setRole(e.target.value as Role)}>
+            {demoAccounts.map((a) => (
+              <option key={a.role} value={a.role}>
+                {roleLabels[a.role]} ({a.email})
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Wachtwoord
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            autoComplete="current-password"
+          />
         </label>
         {error && (
           <p role="alert" className="error">

@@ -160,7 +160,8 @@ describe("Transcripten", () => {
     renderApp(`/clienten/${ids.clientRiet}?tab=gesprekken`, "admin");
     expect(await screen.findByRole("heading", { name: "Transcripten" })).toBeInTheDocument();
     expect(screen.getByText(/Standaard staat dit uit/)).toBeInTheDocument();
-    expect(await screen.findByText(/automatisch verwijderd/)).toHaveTextContent("na 30 dagen");
+    // De bewaartermijn komt uit de organisatie en laadt later dan de rest van het scherm.
+    await waitFor(() => expect(screen.getByText(/automatisch verwijderd/)).toHaveTextContent("na 30 dagen"));
     expect(screen.getByText(/Alleen beheerders en begeleiders kunnen transcripten lezen/)).toBeInTheDocument();
     expect(screen.getByText(/nooit gebruikt voor de AI-weekoverzichten of de vraagbox/)).toBeInTheDocument();
 

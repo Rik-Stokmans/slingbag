@@ -58,6 +58,35 @@ describe("app", () => {
     expect(screen.getByRole("heading", { name: "Inloggen" })).toBeInTheDocument();
   });
 
+  it("vraagt in de demo-omgeving om een rol en het demowachtwoord", async () => {
+    const fetchMock = vi.fn(async (req: Request) => {
+      expect(req.url).toBe("http://api.test/v1/auth/dev/login");
+      expect(await req.json()).toEqual({
+        email: "begeleider@demozorg.example",
+        org_slug: "demo-zorg",
+        role: "begeleider",
+        password: "geheim-demo-ww",
+      });
+      return new Response(
+        JSON.stringify({ token: "tok", expires_at: new Date(Date.now() + 3600_000).toISOString(), identity }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    const user = userEvent.setup();
+    render(
+      <AuthProvider mode="demo" baseUrl="http://api.test" fetch={fetchMock as unknown as typeof fetch}>
+        <MemoryRouter initialEntries={["/clienten"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AuthProvider>,
+    );
+    expect(screen.queryByLabelText("E-mailadres")).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Rol"), "begeleider");
+    await user.type(screen.getByLabelText("Wachtwoord"), "geheim-demo-ww");
+    await user.click(screen.getByRole("button", { name: "Inloggen" }));
+    expect(await screen.findByRole("heading", { name: "Cliënten" })).toBeInTheDocument();
+  });
+
   it("toont de melding van de API als inloggen mislukt", async () => {
     const fetchMock = vi.fn(
       async () =>

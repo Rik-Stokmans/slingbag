@@ -38,6 +38,9 @@ type DevLoginRequest struct {
 	OrgSlug string `json:"org_slug"`
 	OrgName string `json:"org_name,omitempty"`
 	Role    string `json:"role"`
+
+	// Password is alleen nodig in een demo-omgeving (DEMO_PASSWORD); anders wordt het genegeerd.
+	Password string `json:"password,omitempty"`
 }
 
 // DevLoginResponse is het antwoord van POST /v1/auth/dev/login.
@@ -72,7 +75,14 @@ func devLogin(pool *pgxpool.Pool, dev *DevIssuer) httpx.HandlerFunc {
 		if len(fields) > 0 {
 			return httpx.Validation(fields)
 		}
-		id, err := DevLogin(r.Context(), pool, req, httpx.RequestID(r.Context()))
+		var id Identity
+		var err error
+		if dev.DemoEnabled() {
+			// Demo: alleen bestaande medewerkers, met het demowachtwoord; de rol komt uit de database.
+			id, err = DemoLogin(r.Context(), pool, dev, req.Email, req.OrgSlug, req.Password)
+		} else {
+			id, err = DevLogin(r.Context(), pool, req, httpx.RequestID(r.Context()))
+		}
 		if err != nil {
 			return err
 		}
