@@ -1643,6 +1643,11 @@ export interface components {
             org_slug: string;
             org_name?: string;
             role: components["schemas"]["Role"];
+            /**
+             * @description Alleen in een demo-omgeving (DEMO_PASSWORD gezet): het gedeelde demowachtwoord. Dan maakt de
+             *     login niets aan; je logt in als een bestaande medewerker en de rol komt uit de database.
+             */
+            password?: string;
         };
         DevLoginResponse: {
             token: string;

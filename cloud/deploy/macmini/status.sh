@@ -25,6 +25,13 @@ stap "Adressen"
 info "Web-app:      $(https_url "$SLINGBAG_HOSTNAME")"
 [ -n "$ip" ] && info "Web-app (IP): $(https_url "$ip")"
 info "API-adres voor de Pi (api_base): $API_PUBLIC_URL"
+if [ -n "${SLINGBAG_PUBLIC_HOST:-}" ]; then
+  info "Publiek (Cloudflare Tunnel): https://$SLINGBAG_PUBLIC_HOST  (cloudflared wijst naar http://127.0.0.1:${SLINGBAG_TUNNEL_PORT:-8190})"
+fi
+if [ -n "${DEMO_PASSWORD:-}" ]; then
+  info "Demo: organisatie demo-zorg; inloggen als beheerder@demozorg.example, begeleider@demozorg.example of"
+  info "      lezer@demozorg.example met het demowachtwoord (DEMO_PASSWORD in $ENV_FILE; toon met: toon-demo-login.sh)"
+fi
 if [ "$SLINGBAG_HTTP_PORT" = "80" ]; then http_base="http://${ip:-$SLINGBAG_HOSTNAME}"; else http_base="http://${ip:-$SLINGBAG_HOSTNAME}:$SLINGBAG_HTTP_PORT"; fi
 info "Rootcertificaat downloaden: $http_base/slingbag-ca.crt"
 

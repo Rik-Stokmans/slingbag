@@ -25,6 +25,8 @@ type DevIssuer struct {
 	secret []byte
 	TTL    time.Duration
 	Now    func() time.Time
+
+	demo *demoState // gezet door EnableDemo: de ontwikkel-login vraagt dan om het demowachtwoord
 }
 
 // NewDevIssuer maakt een issuer; met een leeg geheim wordt een willekeurig geheim gekozen

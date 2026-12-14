@@ -40,6 +40,12 @@ type Config struct {
 	// Alleen in dev: lokaal uitgegeven tokens.
 	DevTokenSecret string // DEV_TOKEN_SECRET; leeg = willekeurig per start
 
+	// Demo-omgeving (alleen met API_ENV=dev of test): een gedeeld wachtwoord voor de ontwikkel-login.
+	// Gezet = inloggen kan alleen nog als bestaande medewerker met dat wachtwoord (geen eigen
+	// organisaties of rollen meer). DEMO_SEED=1 maakt bij de start de demo-organisatie en -medewerkers.
+	DemoPassword string // DEMO_PASSWORD
+	DemoSeed     bool   // DEMO_SEED
+
 	// Ondertekenen van instellingenpakketten, opdrachten en apparaattokens.
 	SigningKeySeed string // CLOUD_SIGNING_KEY: seed van 32 bytes (base64url of hex)
 	SigningKeyID   string // CLOUD_SIGNING_KEY_ID
@@ -113,6 +119,8 @@ func Load(getenv func(string) string) (Config, error) {
 		OIDCAudience:       get("OIDC_AUDIENCE", ""),
 		OIDCJWKSURL:        get("OIDC_JWKS_URL", ""),
 		DevTokenSecret:     get("DEV_TOKEN_SECRET", ""),
+		DemoPassword:       get("DEMO_PASSWORD", ""),
+		DemoSeed:           truthy(get("DEMO_SEED", "")),
 		SigningKeySeed:     get("CLOUD_SIGNING_KEY", ""),
 		SigningKeyID:       get("CLOUD_SIGNING_KEY_ID", ""),
 		OpenRouterKey:      get("OPENROUTER_API_KEY", ""),
@@ -172,6 +180,15 @@ func Load(getenv func(string) string) (Config, error) {
 		if c.DevTokenSecret != "" {
 			errs = append(errs, errors.New("DEV_TOKEN_SECRET mag niet gezet zijn in prod"))
 		}
+		if c.DemoPassword != "" || c.DemoSeed {
+			errs = append(errs, errors.New("DEMO_PASSWORD en DEMO_SEED mogen niet gezet zijn in prod"))
+		}
+	}
+	if c.DemoPassword != "" && len(c.DemoPassword) < 12 {
+		errs = append(errs, errors.New("DEMO_PASSWORD: gebruik minstens 12 tekens"))
+	}
+	if c.DemoSeed && c.DemoPassword == "" {
+		errs = append(errs, errors.New("DEMO_SEED vraagt om DEMO_PASSWORD (anders kan iedereen inloggen)"))
 	}
 	return c, errors.Join(errs...)
 }
@@ -185,6 +202,14 @@ func parseLevel(s string) (slog.Level, error) {
 		return slog.LevelInfo, fmt.Errorf("LOG_LEVEL: ongeldig niveau %q", s)
 	}
 	return l, nil
+}
+
+func truthy(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "true", "ja", "aan", "yes":
+		return true
+	}
+	return false
 }
 
 func splitList(s string) []string {

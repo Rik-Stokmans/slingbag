@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { createApiClient, errorMessage, type ApiClient, type Identity, type Schemas } from "../api/client";
 
-export type AuthMode = "dev" | "oidc";
+export type AuthMode = "dev" | "demo" | "oidc";
 
 interface Session {
   token: string;
@@ -92,7 +92,8 @@ export function AuthProvider({ children, mode, baseUrl, fetch, storage }: AuthPr
     [api, store],
   );
 
-  const resolvedMode: AuthMode = mode ?? (import.meta.env.VITE_AUTH_MODE === "oidc" ? "oidc" : "dev");
+  const envMode = import.meta.env.VITE_AUTH_MODE;
+  const resolvedMode: AuthMode = mode ?? (envMode === "oidc" ? "oidc" : envMode === "demo" ? "demo" : "dev");
   const value = useMemo<AuthState>(
     () => ({ mode: resolvedMode, session, api, devLogin, logout }),
     [resolvedMode, session, api, devLogin, logout],

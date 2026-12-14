@@ -2,7 +2,33 @@
 
 Om snel te kunnen testen draait het slingbag-platform voorlopig op de Mac mini thuis, in plaats van in Azure. Deze map zet dat reproduceerbaar neer: de Go-API, de web-app en een eigen Caddy voor HTTPS op het lokale netwerk, met de bestaande Homebrew-PostgreSQL als database. Azure blijft de latere optie (zie [`infra/README.md`](../../../infra/README.md)).
 
-> **Alleen voor het lokale netwerk. Zet hier nooit een portforward, tunnel of andere route vanaf internet naartoe.** De API draait met `API_ENV=dev`: iedereen die de web-app bereikt, kan met de ontwikkel-login als willekeurige medewerker en organisatie inloggen, ook als admin. Er is geen echte login (OIDC in de web-app is nog niet gebouwd). Voeg deze sites dus ook niet toe aan een andere Caddy of `cloudflared`-tunnel die vanaf internet bereikbaar is, en gebruik geen echte gegevens van cliënten.
+> **Demo-omgeving, geen productie.** De API draait met `API_ENV=dev` omdat de echte login (Entra External ID, OIDC) nog niet gebouwd is. Met `SLINGBAG_DEMO=aan` (standaard) staat de ontwikkel-login vast op een gedeeld demowachtwoord en op de drie demomedewerkers van de organisatie *Demo Zorg*: niemand kan zelf een organisatie of rol maken. Zonder demo-modus (`SLINGBAG_DEMO=uit`) kan iedereen die de web-app bereikt als willekeurige beheerder inloggen; zet de omgeving dan **nooit** achter een tunnel. Gebruik in beide gevallen geen echte gegevens van cliënten.
+>
+> Publiek bereikbaar maken kan via Cloudflare Tunnel met Cloudflare Access ervoor (zie *Publieke URL*). Voeg de sites van deze Caddy nooit toe aan een andere Caddy of tunnel zonder Access.
+
+## Snel: één opdracht
+
+```sh
+scripts/install-macmini.sh          # installeren of bijwerken, toont daarna de demo-logins
+scripts/install-macmini.sh --dns    # livegang van https://slingbag.rikstokmans.com (na Cloudflare Access)
+scripts/register-runner.sh          # eenmalig: Mac mini als GitHub Actions-runner voor automatische uitrol
+```
+
+Het script controleert de benodigdheden, draait `setup.sh`, vult de demo-organisatie, zet de ingress-regel voor de tunnel en toont de logins (`toon-demo-login.sh`).
+
+## Publieke URL (Cloudflare Tunnel)
+
+Naast de HTTPS-ingang voor het lokale netwerk luistert Caddy op `http://127.0.0.1:8190` (alleen deze Mac; `SLINGBAG_TUNNEL_PORT`). De bestaande tunnel van deze Mac (`~/.cloudflared/config.yml`) krijgt daar een hostnaam naartoe, standaard `slingbag.rikstokmans.com`:
+
+1. `scripts/install-macmini.sh` zet de ingress-regel (back-up `config.yml.bak.<tijd>`, validatie, herstart van cloudflared). Nog niets publiek.
+2. Cloudflare-dashboard, Zero Trust, Access, Applications, *Add*, *Self-hosted*: hostnaam `slingbag.rikstokmans.com` (hele hostnaam), policy *Allow* met je e-mailadres (en dat van anderen die mogen meekijken, inlog met e-mailcode).
+3. `scripts/install-macmini.sh --dns` maakt de DNS-route (`cloudflared tunnel route dns`). Pas dan is de site bereikbaar.
+
+Cloudflare Access doet de eerste controle, het demowachtwoord de tweede. Slingbags (de Pi) praten niet via de tunnel maar via het lokale netwerk (zie *Een slingbag koppelen*), omdat Access apparaten zonder browser blokkeert.
+
+## Automatisch uitrollen (CD)
+
+`.github/workflows/deploy-macmini.yml` draait bij elke push naar `testing`: eerst `cloud.yml` en `tests.yml`, daarna `update.sh --zonder-pull` en `gezondheid.sh` op de Mac mini via een self-hosted runner. Eenmalig `scripts/register-runner.sh` draaien (downloadt de runner naar `~/actions-runner-slingbag`, registreert met label `slingbag-macmini`, installeert hem als LaunchAgent en zet de repositoryvariabele `MACMINI_DEPLOY=true`). De gezondheidscontrole kijkt ook naar de tunnelingang op de Mac zelf (niet naar de publieke URL: die zit achter Access). Zet in GitHub bij *Settings, Actions, General* ook *Require approval for all outside collaborators*: de repository is publiek en de runner is deze Mac.
 
 ## Hoe het eruitziet
 
