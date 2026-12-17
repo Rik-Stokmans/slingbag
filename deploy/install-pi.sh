@@ -64,6 +64,17 @@ elif [ ! -s "$DATA_DIR/geheim/openrouter.key" ]; then
   echo "Nog geen OpenRouter-sleutel: stel hem in via de app (tab Hulpknop)."
 fi
 
+step "Cloudflare Access-servicetoken (optioneel)"
+# Nodig voor de cloud op https://slingbag.rikstokmans.com (staat achter Cloudflare Access). Alleen in een
+# bestand voor de dienst op de Pi, nooit in de repository. Zie docs/cloudflare-access.md.
+if [ -n "${SLINGBAG_CF_ACCESS_CLIENT_ID:-}" ] && [ -n "${SLINGBAG_CF_ACCESS_CLIENT_SECRET:-}" ]; then
+  bash "$APP_DIR/deploy/pi-cloud-toegang.sh" || echo "LET OP: servicetoken niet opgeslagen."
+elif [ -f /etc/slingbag/cloud-toegang.json ]; then
+  echo "Servicetoken staat al in /etc/slingbag/cloud-toegang.json."
+else
+  echo "Geen servicetoken ingesteld (SLINGBAG_CF_ACCESS_CLIENT_ID en SLINGBAG_CF_ACCESS_CLIENT_SECRET)."
+fi
+
 step "Bluetooth voor een draadloze speaker"
 # BlueZ voor koppelen, bluez-alsa voor geluid via ALSA (apparaat 'bluealsa'). Pakketnamen per pakket,
 # zodat één ontbrekend pakket de rest niet tegenhoudt.

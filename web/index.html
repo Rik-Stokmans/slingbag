@@ -310,6 +310,10 @@
         <p id="cloud-status" class="muted">Laden…</p>
         <div id="cloud-gegevens" class="small"></div>
         <div id="cloud-koppelen">
+          <label>Cloudadres (standaard https://slingbag.rikstokmans.com; alleen adressen die deze slingbag vertrouwt)
+            <input id="cloud-adres" type="url" list="cloud-adressen" autocomplete="off" spellcheck="false" placeholder="https://slingbag.rikstokmans.com">
+            <datalist id="cloud-adressen"></datalist>
+          </label>
           <label>Koppelcode uit de web-app van de zorgorganisatie
             <input id="cloud-code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="11" placeholder="K7QM-4R9X">
           </label>

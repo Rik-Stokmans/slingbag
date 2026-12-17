@@ -52,6 +52,25 @@ class NotPaired(CloudError):
     pass
 
 
+class AccessBlocked(CloudError):
+    """Cloudflare Access laat dit verzoek niet door (geen of een ongeldig servicetoken)."""
+
+
+_ACCESS_MESSAGE = ("Cloudflare Access blokkeert de slingbag. Zet het servicetoken in "
+                   "/etc/slingbag/cloud-toegang.json (zie docs/cloudflare-access.md) en herstart de dienst.")
+
+
+def _blocked_by_access(resp: "HttpResponse") -> bool:
+    """Access antwoordt met een doorverwijzing naar de inlogpagina of met een HTML-foutpagina; de cloud zelf
+    antwoordt altijd met JSON. Zo wordt een Access-weigering nooit aangezien voor 'apparaat ingetrokken'."""
+    if 300 <= resp.status < 400:
+        return True
+    if resp.status in (401, 403):
+        kind = str(resp.headers.get("content-type", "")).lower()
+        return "html" in kind or (not kind and resp.body[:1] == b"<")
+    return False
+
+
 @dataclass
 class HttpResponse:
     status: int
@@ -75,6 +94,14 @@ class HttpResponse:
             close()
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 class UrllibTransport:
     """Echte HTTPS-verzoeken. Een HTTP-fout geeft een antwoord met die status, geen uitzondering."""
 
@@ -82,7 +109,9 @@ class UrllibTransport:
                 timeout: float = 20, stream: bool = False) -> HttpResponse:
         req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
         try:
-            resp = urllib.request.urlopen(req, timeout=timeout)
+            # Geen doorverwijzingen volgen: Access stuurt naar een inlogpagina en dan mogen de headers
+            # (met het servicetoken) nooit naar een ander adres.
+            resp = _OPENER.open(req, timeout=timeout)
         except urllib.error.HTTPError as exc:
             return HttpResponse(exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read()[:65536])
         except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as exc:
@@ -112,17 +141,23 @@ def _error_message(resp: HttpResponse) -> tuple[str, str]:
 
 class CloudClient:
     def __init__(self, identity: DeviceIdentity, trust: TrustStore, pairing: Callable[[], dict | None],
-                 transport=None, clock: Callable[[], float] = time.time, software: str = ""):
+                 transport=None, clock: Callable[[], float] = time.time, software: str = "",
+                 access: dict | None = None):
         self.identity = identity
         self.trust = trust
         self.pairing = pairing          # geeft de huidige koppeling (device_id, api_base, ...) of None
         self.transport = transport or UrllibTransport()
         self.clock = clock
         self.software = software
+        self.access = dict(access or {})  # CF-Access-Client-Id/-Secret, alleen over https
         self._token: tuple[str, float, str] | None = None  # (token, verloopt, device_id)
         self._token_lock = threading.Lock()
 
     # --- algemeen ------------------------------------------------------------------------
+
+    def access_headers(self, base: str) -> dict:
+        """Servicetoken voor Cloudflare Access; alleen over https, nooit over een onbeveiligde verbinding."""
+        return dict(self.access) if base.startswith("https://") else {}
 
     def _headers(self, extra: dict | None = None) -> dict:
         headers = {"Accept": "application/json", "User-Agent": f"slingbag/{self.software}"}
@@ -132,7 +167,7 @@ class CloudClient:
     def _send(self, base: str, method: str, path: str, body=None, token: str | None = None,
               timeout: float = 20, stream: bool = False, raw: bytes | None = None,
               content_type: str = "application/json") -> HttpResponse:
-        headers = self._headers()
+        headers = self._headers(self.access_headers(base))
         data = raw
         if body is not None:
             data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -140,7 +175,11 @@ class CloudClient:
             headers["Content-Type"] = content_type
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        return self.transport.request(method, base.rstrip("/") + path, data, headers, timeout, stream)
+        resp = self.transport.request(method, base.rstrip("/") + path, data, headers, timeout, stream)
+        if _blocked_by_access(resp):
+            resp.close()
+            raise AccessBlocked(_ACCESS_MESSAGE)
+        return resp
 
     @staticmethod
     def _raise_for(resp: HttpResponse, what: str) -> None:
