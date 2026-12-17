@@ -5,7 +5,7 @@ import { budgetTexts, isBudgetOp } from "../../api/budget";
 import { unwrap, useAction, useLoad } from "../../api/useApi";
 import { useAuth } from "../../auth/AuthContext";
 import { usePermissions } from "../../auth/permissions";
-import { ActionFeedback, Badge, LoadGate, Section } from "../../components/ui";
+import { ActionFeedback, Badge, DemoAnalysisLabel, LoadGate, Section, isDemoAnalysis } from "../../components/ui";
 import { formatDate } from "../../lib/format";
 
 const kindLabels: Record<Schemas["Signal"]["kind"], { label: string; tone: "info" | "let-op" | "goed" | "neutraal" }> = {
@@ -127,7 +127,7 @@ export function Digests({ clientId, pollMs = 2000 }: { clientId: string; pollMs?
                         </ul>
                       )}
                       <DigestPatterns digest={d} />
-                      {d.model && <p className="muted small">Gemaakt met {d.model}.</p>}
+                      {isDemoAnalysis(d.model) ? <DemoAnalysisLabel /> : d.model && <p className="muted small">Gemaakt met {d.model}.</p>}
                     </>
                   )}
                 </li>

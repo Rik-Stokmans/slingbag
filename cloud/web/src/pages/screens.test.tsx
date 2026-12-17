@@ -268,10 +268,10 @@ describe("Trends", () => {
     expect(screen.getByText("Hulpvragen per uur van de dag")).toBeInTheDocument();
     expect(screen.getByRole("table", { name: "Hulpknopgesprekken per cliënt" })).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Waarover gaan de meeste vragen?" }));
+    await user.click(screen.getByRole("button", { name: "Welke vragen komen het vaakst terug?" }));
     await user.click(screen.getByRole("button", { name: "Vraag stellen" }));
     const chat = await screen.findByRole("list", { name: "Eerdere vragen en antwoorden" });
-    expect(within(chat).getByText("Waarover gaan de meeste vragen?")).toBeInTheDocument();
+    expect(within(chat).getByText("Welke vragen komen het vaakst terug?")).toBeInTheDocument();
     expect(within(chat).getByText(/geen diagnose/)).toBeInTheDocument();
     expect(within(chat).getByText(/Gebruikte cijfers/)).toBeInTheDocument();
   });

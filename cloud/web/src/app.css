@@ -1,27 +1,27 @@
-/* Opmaak van de pagina's (bovenop de basis in styles.css). */
+/* Opmaak van de pagina's (bovenop de basis en de kleuren in styles.css). */
 
 :root {
-  --success: #1e6b3a;
-  --warning-bg: #fff4d6;
-  --warning-text: #5c4300;
-  --info-bg: #e6f0f7;
-  --info-text: #1d4b6b;
-  --chart-1: #2f6f5e;
-  --chart-2: #b9bfbb;
-  --chart-grid: #e6e2d8;
+  --success: #067647;
+  --success-bg: #ecfdf3;
+  --warning-bg: #fffaeb;
+  --warning-text: #93370d;
+  --info-bg: #eaf1fd;
+  --info-text: #1a4fbf;
+  --chart-1: #1d5bd8;
+  --chart-2: #c4cad6;
+  --chart-grid: #e8ebf0;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --success: #8fd6a6;
-    --warning-bg: #3b3012;
-    --warning-text: #f5dc9a;
-    --info-bg: #17303f;
-    --info-text: #bcdcf0;
-    --chart-1: #7cc0a8;
-    --chart-2: #56615c;
-    --chart-grid: #2a3430;
-  }
+:root[data-theme="dark"] {
+  --success: #4ade80;
+  --success-bg: #12301f;
+  --warning-bg: #3b3012;
+  --warning-text: #f5dc9a;
+  --info-bg: #16284a;
+  --info-text: #b9cdf8;
+  --chart-1: #5b8df0;
+  --chart-2: #3a4a66;
+  --chart-grid: #22304a;
 }
 
 .sr-only {
@@ -52,8 +52,9 @@
 .warning {
   background: var(--warning-bg);
   color: var(--warning-text);
-  border-radius: 0.5rem;
-  padding: 0.6rem 0.9rem;
+  border: 1px solid color-mix(in srgb, var(--warning-text) 22%, transparent);
+  border-radius: var(--radius-ctl);
+  padding: 0.65rem 0.95rem;
 }
 
 .notice-info,
@@ -91,8 +92,9 @@
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  padding: 1rem 1.1rem;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 1.1rem 1.25rem;
   margin: 0 0 1rem;
   min-width: 0;
 }
@@ -109,7 +111,7 @@
 .card-header h2,
 .card-header h3 {
   margin: 0;
-  font-size: 1.15rem;
+  font-size: 1.05rem;
 }
 
 .cards {
@@ -217,13 +219,19 @@
 
 textarea {
   font: inherit;
-  padding: 0.55rem 0.7rem;
+  padding: 0.55rem 0.75rem;
   border: 1px solid var(--border);
-  border-radius: 0.4rem;
-  background: var(--bg);
+  border-radius: var(--radius-ctl);
+  background: var(--surface);
   color: var(--text);
   resize: vertical;
   width: 100%;
+}
+
+textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
 }
 
 input[type="range"] {
@@ -271,8 +279,8 @@ fieldset.days {
 a.button,
 .button {
   display: inline-block;
-  padding: 0.65rem 1rem;
-  border-radius: 0.5rem;
+  padding: 0.55rem 1rem;
+  border-radius: var(--radius-ctl);
   background: var(--accent);
   color: var(--accent-text);
   font-weight: 600;
@@ -281,9 +289,14 @@ a.button,
 
 button.secondary,
 a.button.secondary {
-  background: transparent;
-  color: var(--accent);
-  border: 1px solid var(--accent);
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+button.secondary:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--faint);
 }
 
 button.danger {
@@ -291,10 +304,20 @@ button.danger {
   color: #fff;
 }
 
+button.danger:hover:not(:disabled) {
+  background: var(--error);
+  filter: brightness(0.92);
+}
+
 button.secondary.danger {
-  background: transparent;
+  background: var(--surface);
   color: var(--error);
   border-color: var(--error);
+}
+
+button.secondary.danger:hover:not(:disabled) {
+  background: var(--error-bg);
+  filter: none;
 }
 
 button.big {
@@ -304,14 +327,20 @@ button.big {
 }
 
 button.chip {
-  background: var(--bg);
+  background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 999px;
-  padding: 0.35rem 0.8rem;
-  font-weight: 400;
-  font-size: 0.9rem;
+  padding: 0.35rem 0.85rem;
+  font-weight: 500;
+  font-size: 0.85rem;
   text-align: left;
+}
+
+button.chip:hover:not(:disabled) {
+  background: var(--accent-50);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .confirm {
@@ -323,18 +352,19 @@ button.chip {
 
 .badge {
   display: inline-block;
-  border-radius: 999px;
-  padding: 0.05rem 0.6rem;
-  font-size: 0.8rem;
+  border-radius: 0.45rem;
+  padding: 0.1rem 0.6rem;
+  font-size: 0.78rem;
   font-weight: 600;
   border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
+  background: var(--surface-2);
+  color: var(--muted);
   margin-right: 0.25rem;
 }
 
 .badge-goed {
-  border-color: var(--success);
+  border-color: transparent;
+  background: var(--success-bg);
   color: var(--success);
 }
 
@@ -345,7 +375,8 @@ button.chip {
 }
 
 .badge-fout {
-  border-color: var(--error);
+  border-color: transparent;
+  background: var(--error-bg);
   color: var(--error);
 }
 
@@ -385,8 +416,8 @@ button.chip {
   align-items: center;
   gap: 0.75rem;
   flex-wrap: wrap;
-  padding: 0.6rem 0;
-  border-bottom: 1px solid var(--border);
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--border-soft);
 }
 
 .list-item:last-child {
@@ -406,21 +437,38 @@ button.chip {
 table {
   border-collapse: collapse;
   width: 100%;
-  font-size: 0.95rem;
+  font-size: 0.93rem;
 }
 
 th,
 td {
   text-align: left;
-  padding: 0.5rem 0.6rem;
-  border-bottom: 1px solid var(--border);
+  padding: 0.65rem 0.8rem;
+  border-bottom: 1px solid var(--border-soft);
   vertical-align: top;
 }
 
 thead th {
-  color: var(--muted);
-  font-weight: 600;
-  font-size: 0.85rem;
+  color: var(--faint);
+  font-weight: 700;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+thead th:first-child {
+  border-top-left-radius: var(--radius-ctl);
+}
+
+thead th:last-child {
+  border-top-right-radius: var(--radius-ctl);
+}
+
+tbody tr:hover {
+  background: var(--surface-2);
 }
 
 th.num,
@@ -459,7 +507,7 @@ td select {
 
 .tab {
   background: none;
-  color: var(--text);
+  color: var(--muted);
   border-radius: 0.5rem 0.5rem 0 0;
   padding: 0.6rem 0.9rem;
   border-bottom: 3px solid transparent;
@@ -469,6 +517,10 @@ td select {
 .tab.active {
   border-bottom-color: var(--accent);
   color: var(--accent);
+}
+
+.tab:hover:not(:disabled) {
+  background: var(--surface-2);
 }
 
 /* editor */
@@ -539,7 +591,7 @@ details summary {
 }
 
 pre.code {
-  background: var(--bg);
+  background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   padding: 0.75rem;
@@ -635,8 +687,9 @@ pre.code {
 .stat {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  padding: 0.75rem;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 0.85rem 1rem;
   display: flex;
   flex-direction: column;
   gap: 0.15rem;
@@ -645,12 +698,14 @@ pre.code {
 
 .stat-label {
   color: var(--muted);
-  font-size: 0.85rem;
+  font-size: 0.78rem;
+  font-weight: 600;
 }
 
 .stat-value {
-  font-size: 1.6rem;
+  font-size: 1.75rem;
   font-weight: 700;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
 
@@ -786,7 +841,7 @@ pre.code {
 
 .bar-list li:hover,
 .bar-list li:focus {
-  background: var(--bg);
+  background: var(--surface-2);
 }
 
 .bar-label {
@@ -938,7 +993,7 @@ pre.code {
 }
 
 .chat-answer {
-  background: var(--bg);
+  background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 1rem 1rem 1rem 0.25rem;
   padding: 0.6rem 0.9rem;
@@ -993,5 +1048,46 @@ h3 {
 
   .card {
     padding: 0.8rem;
+  }
+}
+
+/* Kleine aanvullingen van de nieuwe huisstijl */
+.demo-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-radius: 0.45rem;
+  padding: 0.1rem 0.6rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: var(--accent-50);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+.demo-note {
+  margin: 0.25rem 0 0;
+}
+
+.table-wrap {
+  border-radius: var(--radius-ctl);
+}
+
+.page-header h1 {
+  margin-bottom: 0.2rem;
+}
+
+@media (max-width: 40rem) {
+  h1 {
+    font-size: 1.3rem;
+  }
+
+  .card {
+    padding: 0.9rem;
+  }
+
+  .tablist {
+    margin-left: -0.25rem;
+    margin-right: -0.25rem;
   }
 }

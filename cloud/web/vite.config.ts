@@ -51,7 +51,7 @@ export default defineConfig(({ mode }) => ({
     zonderMswWorker(mode),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["icon.svg"],
+      includeAssets: ["icon.svg", "favicon-32.png", "apple-touch-icon.png"],
       manifest: {
         name: "Slingbag voor zorgteams",
         short_name: "Slingbag",
@@ -59,9 +59,14 @@ export default defineConfig(({ mode }) => ({
         lang: "nl",
         start_url: "/",
         display: "standalone",
-        background_color: "#f6f4ef",
-        theme_color: "#2f5d50",
-        icons: [{ src: "icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any maskable" }],
+        background_color: "#f5f6f8",
+        theme_color: "#0e1726",
+        icons: [
+          { src: "icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
+          { src: "icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+          { src: "icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+          { src: "icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+        ],
       },
       workbox: {
         // API-verzoeken nooit uit de cache: altijd actuele gegevens.

@@ -4,8 +4,12 @@ import { BrowserRouter } from "react-router";
 import { registerSW } from "virtual:pwa-register";
 import { AppRoutes, type AppRoutesProps } from "./App";
 import { AuthProvider } from "./auth/AuthContext";
+import "@fontsource-variable/inter";
+import { applyTheme, storedTheme } from "./layout/theme";
 import "./styles.css";
 import "./app.css";
+
+applyTheme(storedTheme());
 
 async function start() {
   const root = document.getElementById("root");

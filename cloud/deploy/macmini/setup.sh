@@ -240,6 +240,10 @@ version="$(git -C "$REPO_ROOT" describe --tags --always --dirty 2>/dev/null || e
   -o "$SLINGBAG_HOME/bin/slingbag-api.nieuw" ./cmd/api)
 mv -f "$SLINGBAG_HOME/bin/slingbag-api.nieuw" "$SLINGBAG_HOME/bin/slingbag-api"
 info "Geïnstalleerd: $SLINGBAG_HOME/bin/slingbag-api ($version)"
+# Het zaaiprogramma voor de trend-demogegevens (cmd/demoseed); draait alleen op verzoek, niet als dienst.
+(cd "$REPO_ROOT/cloud/api" && CGO_ENABLED=0 go build -trimpath -o "$SLINGBAG_HOME/bin/slingbag-demoseed.nieuw" ./cmd/demoseed)
+mv -f "$SLINGBAG_HOME/bin/slingbag-demoseed.nieuw" "$SLINGBAG_HOME/bin/slingbag-demoseed"
+info "Geïnstalleerd: $SLINGBAG_HOME/bin/slingbag-demoseed"
 
 stap "Web-app bouwen (productie, zelfde adres als de API)"
 WEB="$REPO_ROOT/cloud/web"
@@ -327,6 +331,9 @@ if [ "$SLINGBAG_DEMO" = "aan" ]; then
   stap "Demo-organisatie en voorbeeldgegevens (veilig om opnieuw te draaien)"
   DEMO_PASSWORD="$DEMO_PASSWORD" node "$MACMINI_DIR/seed-demo.mjs" "http://127.0.0.1:$SLINGBAG_API_PORT" \
     || fout "De demo-gegevens konden niet gemaakt worden; zie $SLINGBAG_HOME/logs/api.log."
+  stap "Trend-demogegevens: cliënten met 8 weken historie, patronen en demo-analyses (alleen Demo Zorg)"
+  bash "$MACMINI_DIR/seed-trends.sh" --installed \
+    || fout "De trend-demogegevens konden niet gemaakt worden (cloud/deploy/macmini/seed-trends.sh)."
 fi
 printf '    Wachten op Caddy'
 for _ in $(seq 1 60); do

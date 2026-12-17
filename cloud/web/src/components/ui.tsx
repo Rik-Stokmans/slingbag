@@ -81,6 +81,23 @@ export function Badge({ tone = "neutraal", children }: { tone?: "neutraal" | "go
   return <span className={`badge badge-${tone}`}>{children}</span>;
 }
 
+/** Naam van het "model" bij opgeslagen demo-analyses (zie internal/trends/demo.go in de API). */
+export const DEMO_ANALYSIS = "demo-analyse";
+
+export function isDemoAnalysis(model: string | null | undefined): boolean {
+  return model === DEMO_ANALYSIS;
+}
+
+/** Label bij een analyse die uit de demo komt en niet van een live AI. */
+export function DemoAnalysisLabel() {
+  return (
+    <p className="demo-note small">
+      <span className="demo-label">{DEMO_ANALYSIS}</span>{" "}
+      <span className="muted">Voorbeeldanalyse op verzonnen gegevens, zonder live AI.</span>
+    </p>
+  );
+}
+
 export function FieldError({ id, message }: { id: string; message?: string | undefined }) {
   if (!message) return null;
   return (

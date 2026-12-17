@@ -1,7 +1,20 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
 import type { Role } from "../api/client";
 import { roleLabels, useAuth } from "../auth/AuthContext";
+import { Logo } from "../components/Logo";
+
+/** Kader van het inlogscherm: marineblauwe achtergrond, wit kaartje met het merk. */
+function LoginFrame({ children }: { children: ReactNode }) {
+  return (
+    <div className="login-page">
+      <section className="login">
+        <Logo size={40} />
+        {children}
+      </section>
+    </div>
+  );
+}
 
 export function LoginPage() {
   const { mode, session, devLogin } = useAuth();
@@ -18,13 +31,13 @@ export function LoginPage() {
 
   if (mode === "oidc") {
     return (
-      <section className="login">
+      <LoginFrame>
         <h1>Inloggen</h1>
         <p>
           Inloggen met het account van je organisatie (Microsoft Entra) is nog niet gebouwd. Gebruik voorlopig de
           ontwikkelomgeving.
         </p>
-      </section>
+      </LoginFrame>
     );
   }
 
@@ -47,7 +60,7 @@ export function LoginPage() {
   }
 
   return (
-    <section className="login">
+    <LoginFrame>
       <h1>Inloggen</h1>
       <p className="intro">
         Ontwikkelomgeving: kies een e-mailadres, een organisatie en een rol. Bestaat de organisatie nog niet, dan wordt
@@ -81,7 +94,7 @@ export function LoginPage() {
           {busy ? "Bezig met inloggen…" : "Inloggen"}
         </button>
       </form>
-    </section>
+    </LoginFrame>
   );
 }
 
@@ -118,7 +131,7 @@ function DemoLogin({ from }: { from: string }) {
   }
 
   return (
-    <section className="login">
+    <LoginFrame>
       <h1>Inloggen</h1>
       <p className="intro">
         Demo-omgeving met de organisatie Demo Zorg. Kies een rol en vul het demowachtwoord in.
@@ -153,6 +166,6 @@ function DemoLogin({ from }: { from: string }) {
           {busy ? "Bezig met inloggen…" : "Inloggen"}
         </button>
       </form>
-    </section>
+    </LoginFrame>
   );
 }

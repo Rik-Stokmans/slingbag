@@ -19,7 +19,8 @@ import (
 // Service is de trendomgeving: aggregaten, weekoverzichten en de vraagbox.
 type Service struct {
 	DB         db.Beginner // nil = geen database (alleen in dev zonder DATABASE_URL)
-	LLM        ai.LLM      // OpenRouter of, in tests, ai.FakeLLM
+	LLM        ai.LLM      // OpenRouter of, in tests, ai.FakeLLM; DemoLLM in een demo zonder sleutel
+	Demo       bool        // demo-analyse: geen live AI, opgeslagen antwoorden in de vraagbox (zie demo.go)
 	AIDefaults ai.Settings // modellen als de organisatie geen eigen instellingen heeft
 	USDEURRate float64     // omrekenkoers voor het maandbudget (USD_EUR_RATE)
 	Agg        Aggregator
@@ -62,8 +63,16 @@ func NewService(d *app.Deps, getenv func(string) string) *Service {
 	if v, err := time.ParseDuration(strings.TrimSpace(getenv("TRENDS_SCHEDULER_INTERVAL"))); err == nil && v >= time.Minute {
 		interval = v
 	}
+	// Demo-omgeving zonder OpenRouter-sleutel: vaste, opgeslagen analyses (label "demo-analyse").
+	// Met een sleutel gebruikt de demo gewoon de echte AI.
+	demo := d.Config.DemoPassword != "" && strings.TrimSpace(d.Config.OpenRouterKey) == ""
+	llm := ai.NewLLM(d.Config.OpenRouterBaseURL, d.Config.OpenRouterKey)
+	if demo {
+		llm = DemoLLM{}
+	}
 	s := &Service{
-		LLM:               ai.NewLLM(d.Config.OpenRouterBaseURL, d.Config.OpenRouterKey),
+		LLM:               llm,
+		Demo:              demo,
 		AIDefaults:        ai.DefaultSettings(d.Config),
 		USDEURRate:        d.Config.USDEURRate,
 		Agg:               Aggregator{TZ: tz, Loc: loc},
@@ -103,6 +112,9 @@ func (s *Service) settings(ctx context.Context, scope db.Scope) (ai.Settings, er
 
 // recordUsage legt de kosten van een AI-aanroep vast (los van het verzoek, ook als dat stopt).
 func (s *Service) recordUsage(ctx context.Context, scope db.Scope, r ai.UsageRecord) {
+	if r.Model == DemoModel {
+		return // demo-analyse kost niets en hoort niet in het gebruiksoverzicht
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	r.UserID = scope.UserID
