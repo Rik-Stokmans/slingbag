@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from .api import create_app
+from .cloud.toegang import DEFAULT_PATH as DEFAULT_ACCESS_FILE
 from .service import SlingbagService
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,6 +38,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                              "een eigen ontwikkelomgeving. Het bestand moet van root of van de dienst zijn en "
                              "chmod 600 hebben; anders wordt het genegeerd. Er is bewust geen omgevingsvariabele "
                              "of instelling voor.")
+    parser.add_argument("--cloud-toegang", type=Path, default=DEFAULT_ACCESS_FILE, metavar="PAD",
+                        help="JSON-bestand met het Cloudflare Access-servicetoken (client_id en client_secret) "
+                             "voor de cloud achter Cloudflare Access. Alleen gebruikt als het bestaat, van root of "
+                             "de dienst is en chmod 600 heeft. Standaard %(default)s.")
     return parser.parse_args(argv)
 
 
@@ -46,7 +51,8 @@ def main() -> None:
     service = SlingbagService(args.data, args.stemmen, args.piper, simulate=args.simulatie,
                               audio_device=args.audio_apparaat, microphone=args.microfoon,
                               cloud_options={"developer": args.cloud_ontwikkelen,
-                                             "developer_keys": args.cloud_ontwikkelsleutels})
+                                             "developer_keys": args.cloud_ontwikkelsleutels,
+                                             "access_file": args.cloud_toegang})
     service.start()
     signal.signal(signal.SIGTERM, lambda *_: (service.close(), sys.exit(0)))
 

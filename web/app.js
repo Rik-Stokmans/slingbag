@@ -895,6 +895,10 @@ async function loadCloud() {
   rows.push(`Cloud-API: ${c.api_adres || "nog niet ingesteld"} · sleutel ${c.vingerafdruk}${c.ontwikkelmodus ? " · ontwikkelmodus" : ""}`);
   if (c.gekoppeld && c.transcripten_delen) rows.push("Gesprekstekst delen staat aan (ingesteld door de zorgorganisatie).");
   if (c.quarantaine) rows.push(`${c.quarantaine} logboekregel(s) geweigerd door de cloud; bewaard op de slingbag.`);
+  rows.push(c.toegang_token ? "Cloudflare Access: servicetoken ingesteld." : "Cloudflare Access: geen servicetoken (nodig als de cloud achter Access staat).");
+  const adres = $("#cloud-adres");
+  $("#cloud-adressen").replaceChildren(...(c.api_adressen || []).map((a) => h("option", { value: a })));
+  if (!adres.value && !adres.dataset.aangepast) adres.value = c.api_adres || "";
   $("#cloud-gegevens").replaceChildren(...rows.map((r) => h("p", { class: "muted" }, r)));
   $("#cloud-koppelen").classList.toggle("hidden", c.gekoppeld && !c.ingetrokken);
   $("#cloud-sync").disabled = !c.gekoppeld;
@@ -903,11 +907,13 @@ async function loadCloud() {
   $("#cloud-koppelmodus").classList.toggle("hidden", !c.koppelmodus_via_app);
 }
 
+$("#cloud-adres").addEventListener("input", (e) => { e.target.dataset.aangepast = "1"; });
+
 $("#cloud-koppel").addEventListener("click", async (e) => {
   if (JSON.stringify(config.cloud) !== JSON.stringify(savedConfig.cloud)) return toast("Sla eerst de cloudinstellingen op.", true);
   e.target.disabled = true;
   try {
-    await api("/api/cloud/koppelen", { method: "POST", json: { code: $("#cloud-code").value } });
+    await api("/api/cloud/koppelen", { method: "POST", json: { code: $("#cloud-code").value, api_adres: $("#cloud-adres").value.trim() } });
     $("#cloud-code").value = "";
     toast("Gekoppeld met de cloud");
   } catch (err) { toast(err.message, true); }

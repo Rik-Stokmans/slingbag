@@ -65,8 +65,9 @@ def _websockets_connect():
             except Exception:
                 pass
 
-    def open_connection(url: str, token: str):
-        ws = connect(url, subprotocols=[SUBPROTOCOL], additional_headers={"Authorization": f"Bearer {token}"},
+    def open_connection(url: str, token: str, extra_headers: dict | None = None):
+        ws = connect(url, subprotocols=[SUBPROTOCOL],
+                     additional_headers={**(extra_headers or {}), "Authorization": f"Bearer {token}"},
                      open_timeout=15, ping_interval=None, max_size=1024 * 1024)
         # Vanaf websockets 17.1 hoort connect() als contextmanager; __enter__ geeft in alle versies de verbinding.
         return _Conn(ws.__enter__())
@@ -162,7 +163,9 @@ class LiveChannel:
     def session(self) -> None:
         """Eén verbinding, tot die wegvalt. Gooit een uitzondering als de verbinding stopt."""
         token = self.sync.client.token()
-        conn = self.connect(self.sync.client.websocket_url(), token)
+        url = self.sync.client.websocket_url()
+        extra = self.sync.client.access_headers("https://" + url[len("wss://"):]) if url.startswith("wss://") else {}
+        conn = self.connect(url, token, extra_headers=extra) if extra else self.connect(url, token)
         with self._conn_lock:
             self._conn = conn
         self._connected = True

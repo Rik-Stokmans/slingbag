@@ -58,6 +58,7 @@ from .protocol import (MAX_BATCH_BYTES, MAX_BATCH_EVENTS, ProtocolError, check_c
                        pairing_claim, parse_utc, scrub_names, status_message, summary_event, verify_command,
                        verify_event_ack, verify_package, verify_relay_token)
 from .store import CloudStore, command_keep_s
+from .toegang import load_access_headers
 
 log = logging.getLogger(__name__)
 
@@ -131,7 +132,8 @@ class CloudSync:
     def __init__(self, service, data_dir: Path, settings: Callable[[], dict], transport=None,
                  clock: Callable[[], float] = time.time, clock_synced: Callable[[], bool] = ntp_synchronised,
                  wifi: WifiManager | None = None, release_keys: Path | None = None, developer: bool = False,
-                 monotonic: Callable[[], float] = time.monotonic, developer_keys: Path | None = None):
+                 monotonic: Callable[[], float] = time.monotonic, developer_keys: Path | None = None,
+                 access_file: Path | None = None):
         self.service = service
         self.settings = settings  # geeft config["cloud"]
         self.clock = clock
@@ -148,7 +150,8 @@ class CloudSync:
         # Nooit iets uit config.json: dat kan de lokale app (en een pakket) veranderen.
         kwargs = {"release_path": release_keys} if release_keys else {}
         self.trust = TrustStore(developer_keys=developer_keys, **kwargs)
-        self.client = CloudClient(self.identity, self.trust, self.store.pairing, transport, clock, __version__)
+        self.client = CloudClient(self.identity, self.trust, self.store.pairing, transport, clock, __version__,
+                                  access=load_access_headers(access_file))
         self.live = None   # LiveChannel, gezet door de service als websockets beschikbaar is
         self.ble = None    # BleGatt, gezet door de service als bluetooth beschikbaar is
         self._wake = threading.Event()
@@ -938,6 +941,8 @@ class CloudSync:
             "organisatie_id": pairing.get("org_id") if pairing else None,
             "client_id": pairing.get("client_id") if pairing else None,
             "api_adres": self.api_base(),
+            "api_adressen": self._allowed_bases(),
+            "toegang_token": bool(self.client.access),
             "gekoppeld_op": pairing.get("gekoppeld_op") if pairing else None,
             "laatste_sync": self.store.get("laatste_sync"),
             "laatste_fout": error,
