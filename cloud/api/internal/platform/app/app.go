@@ -17,10 +17,9 @@ import (
 	"sort"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/auth"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/config"
+	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/db"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/httpx"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/signing"
 )
@@ -29,7 +28,7 @@ import (
 type Deps struct {
 	Config  config.Config
 	Log     *slog.Logger
-	DB      *pgxpool.Pool      // inlog als app-rol (RLS); nil als er (in dev) geen database is
+	DB      db.Pool            // inlog als app-rol (RLS); nil als er (in dev) geen database is
 	Auth    auth.Authenticator // medewerkers
 	Devices auth.DeviceLookup  // apparaatstatus voor RequireDevice; nil = alleen het token
 	Dev     *auth.DevIssuer    // alleen in dev/test, anders nil

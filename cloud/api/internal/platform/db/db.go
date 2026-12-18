@@ -53,6 +53,30 @@ type Beginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
+// Querier is wat een losse query buiten een scope-transactie nodig heeft (zoeken van lidmaatschappen,
+// apparaatstatus). *pgxpool.Pool, pgx.Conn en pgx.Tx voldoen er alle drie aan.
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// BeginQuerier is Beginner plus Querier: wat de inlogroutes nodig hebben.
+type BeginQuerier interface {
+	Beginner
+	Querier
+}
+
+// Pool is de databasetoegang zoals Deps die aanbiedt: transacties met scope, losse queries en een
+// gezondheidscheck. De echte *pgxpool.Pool voldoet eraan (zie de controle hieronder); een test kan
+// een eigen implementatie meegeven. Pakketten die minder nodig hebben, vragen om Beginner of Querier.
+type Pool interface {
+	BeginQuerier
+	Ping(ctx context.Context) error
+}
+
+var _ Pool = (*pgxpool.Pool)(nil)
+
 // WithOrgTx voert fn uit in een transactie waarin app.org_id, app.user_id en app.role gezet
 // zijn met set_config(…, true): dat is hetzelfde als SET LOCAL en verdwijnt na de transactie.
 // Gaat fn fout (of panic), dan wordt de transactie teruggedraaid.

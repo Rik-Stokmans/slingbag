@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/app"
+	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/db"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/signing"
 )
 
@@ -55,15 +56,23 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
+// listenSource is wat de Hub nodig heeft voor een eigen LISTEN-verbinding: een verbinding die uit
+// de pool wordt gehaald. Alleen *pgxpool.Pool kan dat; een andere db.Pool (bijvoorbeeld een fake)
+// hoeft het niet te kunnen.
+type listenSource interface {
+	Acquire(ctx context.Context) (*pgxpool.Conn, error)
+}
+
 // Hub houdt de WebSockets van deze instantie bij: per apparaat één verbinding en per
 // organisatie de verbonden medewerkers. Tussen instanties loopt alles via LISTEN/NOTIFY
 // (zie bus.go); de berichten daar bevatten alleen id's.
 type Hub struct {
-	opts   Options
-	db     *pgxpool.Pool
-	log    *slog.Logger
-	now    func() time.Time
-	signer func() signing.Signer
+	opts     Options
+	db       db.Pool
+	acquirer listenSource // nil: geen LISTEN-verbinding mogelijk (dan alleen verwerking in dit proces)
+	log      *slog.Logger
+	now      func() time.Time
+	signer   func() signing.Signer
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -137,9 +146,18 @@ func NewHub(d *app.Deps, opts Options) *Hub {
 		remote:  map[string]remotePresence{},
 		waiters: map[string]chan struct{}{},
 	}
-	if h.db == nil {
+	if d.DB != nil {
+		h.acquirer, _ = d.DB.(listenSource)
+	}
+	switch {
+	case h.db == nil:
 		h.markReady()
-	} else {
+	case h.acquirer == nil:
+		h.log.Warn("databasetoegang zonder LISTEN-verbinding: live-berichten van andere instanties komen niet binnen")
+		h.markReady()
+		h.wg.Add(1)
+		go h.heartbeat()
+	default:
 		h.wg.Add(2)
 		go h.listen()
 		go h.heartbeat()
