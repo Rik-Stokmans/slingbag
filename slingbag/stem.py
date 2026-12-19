@@ -10,6 +10,9 @@ en wordt de volgende zin omgezet terwijl de vorige speelt. Gesproken antwoorden 
 tijdelijk in het werkgeheugen van de Pi (/dev/shm) en worden na het gesprek gewist.
 
 Ook de herkenbare geluidjes worden hier gemaakt: verbonden (ping), gehoord, nadenken en afsluiten.
+
+Laat het antwoord op zich wachten, dan klinkt eerst een korte opvulzin in dezelfde stem
+("Even nadenken.", zie opvulzinnen.py) en pas daarna, als het nog langer duurt, de zachte nadenktoon.
 """
 
 from __future__ import annotations
@@ -167,13 +170,38 @@ class Voice:
             return "online"
         return "lokaal"
 
-    def synthesize(self, text: str, cache: bool = False) -> Path:
-        """Geeft een WAV-bestand. Vaste zinnen (``cache``) worden bewaard voor direct afspelen."""
-        mode = self.mode()
+    def _target(self, mode: str, text: str, cache: bool) -> Path:
         settings = self.settings()
         key = f"{mode}|{settings.get('online_stem')}|{settings.get('spreeksnelheid')}|{self.local_voice()}|{text}"
         name = hashlib.sha1(key.encode("utf-8")).hexdigest()[:20] + ".wav"
-        target = (self.cache_dir / "zinnen" if cache else self.tmp) / name
+        return (self.cache_dir / "zinnen" if cache else self.tmp) / name
+
+    def cached(self, text: str) -> Path | None:
+        """Het bewaarde WAV-bestand van een vaste zin, of None als die nog niet is omgezet (zonder omzetten)."""
+        mode = self.mode()
+        if mode == "online":
+            target = self._target(mode, text, cache=True)
+            return target if target.exists() else None
+        path = self.speech.cache_path(text, self.local_voice())
+        return path if path.exists() else None
+
+    def prepare(self, texts: list[str]) -> threading.Thread:
+        """Zet vaste zinnen (zoals de opvulzinnen) op de achtergrond alvast om naar spraak."""
+        def run():
+            for text in texts:
+                try:
+                    if self.cached(text) is None:
+                        self.synthesize(text, cache=True)
+                except (SpeechUnavailable, AIUnavailable, OSError) as exc:
+                    log.warning("Vaste zin '%s' niet voorbereid: %s", text, exc)
+        thread = threading.Thread(target=run, name="vaste-zinnen", daemon=True)
+        thread.start()
+        return thread
+
+    def synthesize(self, text: str, cache: bool = False) -> Path:
+        """Geeft een WAV-bestand. Vaste zinnen (``cache``) worden bewaard voor direct afspelen."""
+        mode = self.mode()
+        target = self._target(mode, text, cache)
         if target.exists():
             return target
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -227,8 +255,10 @@ class Voice:
     def sound(self, name: str, interrupted=None) -> None:
         self.play([self.sounds[name]], interrupted)
 
-    def utterance(self, interrupted: Callable[[], bool], thinking_after_s: float = 1.8) -> "Utterance":
-        return Utterance(self, interrupted, thinking_after_s)
+    def utterance(self, interrupted: Callable[[], bool], thinking_after_s: float = 1.8,
+                  filler: Callable[[], tuple[Path, str] | None] | None = None,
+                  filler_after_s: float = 1.2) -> "Utterance":
+        return Utterance(self, interrupted, thinking_after_s, filler, filler_after_s)
 
     def close(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -238,12 +268,20 @@ class Utterance:
     """Eén antwoord: zinnen komen binnen, worden omgezet en in volgorde afgespeeld.
 
     Zinnen die tegelijk klaarstaan worden samen omgezet: minder verzoeken en een natuurlijkere zinsmelodie.
+
+    Wachten zonder antwoord: na ``filler_after_s`` vraagt het antwoord één keer om een opvulzin
+    (``filler`` geeft een klaarstaand WAV-bestand en de tekst, of None). Daarna, of zonder opvulzin,
+    klinkt hooguit één keer de zachte nadenktoon, ``thinking_after_s`` na het begin of na de opvulzin.
     """
 
-    def __init__(self, voice: Voice, interrupted: Callable[[], bool], thinking_after_s: float):
+    def __init__(self, voice: Voice, interrupted: Callable[[], bool], thinking_after_s: float,
+                 filler: Callable[[], tuple[Path, str] | None] | None = None, filler_after_s: float = 1.2):
         self.voice = voice
         self.interrupted = interrupted
         self.thinking_after_s = thinking_after_s
+        self.filler = filler
+        self.filler_after_s = filler_after_s
+        self.filler_text: str | None = None  # de opvulzin die klonk (hoort niet bij het antwoord)
         self.texts: queue.Queue = queue.Queue()
         self.audio: queue.Queue = queue.Queue()
         self.paths: list[Path] = []
@@ -286,15 +324,27 @@ class Utterance:
         self.audio.put(None)
 
     def _play_loop(self) -> None:
-        waited = 0.0
+        began = time.monotonic()
+        tone_at = self.thinking_after_s  # seconden na het begin
+        filler_asked = self.filler is None
         thinking_played = False
         while True:
             try:
-                item = self.audio.get(timeout=0.1)
+                item = self.audio.get(timeout=0.05)
             except queue.Empty:
-                waited += 0.1
-                if (not thinking_played and not self.started_speaking.is_set()
-                        and waited >= self.thinking_after_s and not self.interrupted()):
+                waited = time.monotonic() - began
+                if self.started_speaking.is_set() or self.interrupted():
+                    continue
+                if not filler_asked and waited >= self.filler_after_s:
+                    filler_asked = True
+                    choice = self.filler()
+                    if choice:
+                        path, text = choice
+                        self.filler_text = text
+                        self.voice.play([path], self.interrupted)
+                        tone_at = time.monotonic() - began + self.thinking_after_s
+                    continue
+                if not thinking_played and filler_asked and waited >= tone_at:
                     thinking_played = True
                     self.voice.sound("nadenken", self.interrupted)
                 continue

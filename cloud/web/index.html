@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="nl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0e1726" />
+    <meta name="description" content="Activiteiten, cliënten en slingbags beheren voor je zorgorganisatie." />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <script>
+      // Licht of donker vóór het tekenen (zie src/layout/theme.ts).
+      try {
+        if (localStorage.getItem("slingbag.thema") === "donker") {
+          document.documentElement.dataset.theme = "dark";
+          document.querySelector('meta[name="theme-color"]').setAttribute("content", "#0a101c");
+        }
+      } catch (e) {}
+    </script>
+    <title>Slingbag voor zorgteams</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

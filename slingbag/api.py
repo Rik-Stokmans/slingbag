@@ -7,15 +7,19 @@ from __future__ import annotations
 
 import re
 import tempfile
+import threading
 from pathlib import Path
 
 from flask import Flask, Response, jsonify, request, send_file, send_from_directory
 
 from .bluetooth import MAC
-from .config import ONLINE_STEMMEN, ConfigError
+from .cloud.client import CloudError
+from .cloud.protocol import ProtocolError
+from .config import MODELKEUZES, ONLINE_STEMMEN, ConfigError
 from .geheugen import SOORTEN
 from .openrouter import AIUnavailable
 from .speech import SpeechUnavailable
+from . import taal
 from .texts import DEFAULT_TEXTS
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
@@ -24,6 +28,34 @@ _RECORDING_ID = re.compile(r"^[a-f0-9]{12}$")
 _ITEM_ID = re.compile(r"^[a-f0-9]{8}$")
 _CONVERSATION_ID = re.compile(r"^\d{8}-\d{6}$")
 MAX_UPLOAD = 15 * 1024 * 1024
+PAIRING_MODE_HINT = "Koppelen kan alleen in de koppelmodus. Houd op de slingbag geel en blauw samen 5 seconden vast."
+# Velden over vertrouwde cloudsleutels: die bestaan niet in config.json en de lokale app kan ze niet
+# zetten. Vertrouwen komt alleen uit slingbag/cloud_keys.json en het ontwikkelbestand van de dienst.
+TRUST_FIELDS = ("extra_sleutels", "sleutels", "cloud_keys", "vertrouwde_sleutels", "ontwikkelsleutels")
+
+
+def _trust_fields(config) -> list[str]:
+    """Namen van velden over vertrouwde sleutels in een config uit de app (op het hoogste niveau en in cloud)."""
+    found = []
+    if isinstance(config, dict):
+        found += [k for k in TRUST_FIELDS if k in config]
+        cloud = config.get("cloud")
+        if isinstance(cloud, dict):
+            found += [f"cloud.{k}" for k in TRUST_FIELDS if k in cloud]
+    return found
+
+
+def _check_setup(message: dict) -> None:
+    from .cloud.protocol import normalize_code
+
+    wifi, code = message.get("wifi"), message.get("claim_code")
+    if wifi is not None and (not isinstance(wifi, dict) or not isinstance(wifi.get("ssid"), str)
+                             or not wifi["ssid"].strip()):
+        raise ProtocolError("Vul de naam van het wifinetwerk in.")
+    if code is not None:
+        normalize_code(code)
+    if wifi is None and code is None:
+        raise ProtocolError("Vul een wifinetwerk of een koppelcode in.")
 
 
 def create_app(service) -> Flask:
@@ -38,6 +70,11 @@ def create_app(service) -> Flask:
     @app.get("/")
     def index():
         return send_from_directory(WEB_DIR, "index.html")
+
+    @app.get("/koppelen")
+    def pairing_page():
+        """Koppelpagina voor de eerste installatie via de hotspot (bijvoorbeeld met een iPhone)."""
+        return send_from_directory(WEB_DIR, "koppelen.html")
 
     @app.get("/<path:name>")
     def static_file(name: str):
@@ -55,8 +92,15 @@ def create_app(service) -> Flask:
 
     @app.put("/api/config")
     def put_config():
+        config = request.get_json(force=True)
+        trust = _trust_fields(config)
+        if trust:
+            # Geweigerd, niet stil genegeerd: zo ziet ook een ontwikkelaar meteen dat dit niet meer kan.
+            return error("Vertrouwde cloudsleutels kun je niet via de app instellen.", 422,
+                         fouten=[f"{name}: niet toegestaan. Vertrouwde sleutels komen alleen uit de software "
+                                 "(of het ontwikkelbestand van de dienst)." for name in trust])
         try:
-            service.config_store.save(request.get_json(force=True))
+            service.config_store.save(config)
         except ConfigError as exc:
             return error("De instellingen zijn niet opgeslagen.", 422, fouten=exc.errors)
         service.config_saved()
@@ -83,17 +127,48 @@ def create_app(service) -> Flask:
         service.call(lambda: service.controller.stop("app"))
         return jsonify({"ok": True})
 
+    @app.post("/api/acties/volume")
+    def live_volume():
+        """Volume bijstellen, ook midden in een sessie; ``volume`` (0-100) of ``stap`` (bijv. +10 of -10)."""
+        data = request.get_json(silent=True) or {}
+        current = service.config_store.get()["volume"]
+        try:
+            volume = int(data["volume"]) if "volume" in data else current + int(data.get("stap", 0))
+        except (TypeError, ValueError):
+            return error("Geef een volume of stap als getal.")
+        return jsonify({"ok": True, "volume": service.set_volume_live(volume)})
+
+    @app.post("/api/acties/profiel")
+    def live_profile():
+        profile_id = str((request.get_json(silent=True) or {}).get("profiel", ""))
+        try:
+            service.set_profile_live(profile_id)
+        except ConfigError:
+            return error("Dit gebruikersprofiel bestaat niet.", 404)
+        return jsonify({"ok": True, "profiel": profile_id})
+
+    @app.post("/api/acties/begeleiderhulp")
+    def caretaker_help():
+        """Markeert dat een begeleider heeft geholpen; komt bij de huidige sessie en stap in het logboek."""
+        kind = str((request.get_json(silent=True) or {}).get("soort", ""))
+        ok, message = service.call(lambda: service.controller.caretaker_helped(kind))
+        return jsonify({"ok": True, "melding": message}) if ok else error(message)
+
     @app.post("/api/acties/voorbeeld")
     def preview():
         """Laat een tekst of opname horen op de slingbag zelf, zodat de begeleider het volume kan beoordelen."""
         data = request.get_json(silent=True) or {}
         config = service.config_store.get()
         item = {"tekst": data.get("tekst", ""), "opname": data.get("opname")}
-        voice = data.get("stem") or config["stem"]
+        voice = data.get("stem") or taal.stem(config)
         if "volume" in data:
             service.audio.set_volume(int(data["volume"]))
         try:
-            path = service.speech.resolve(item, voice)
+            speed = float(data.get("snelheid", 1.0))
+        except (TypeError, ValueError):
+            speed = 1.0
+        try:
+            path = service.speech.resolve(item, voice, speed=speed)
         except SpeechUnavailable as exc:
             return error(str(exc), 422)
         if service.controller.state != "rust":
@@ -176,7 +251,7 @@ def create_app(service) -> Flask:
 
     @app.get("/api/hulp/opties")
     def help_options():
-        return jsonify({"online_stemmen": ONLINE_STEMMEN, "soorten": list(SOORTEN)})
+        return jsonify({"online_stemmen": ONLINE_STEMMEN, "soorten": list(SOORTEN), "modellen": MODELKEUZES})
 
     @app.get("/api/hulp/sleutel")
     def key_status():
@@ -213,8 +288,12 @@ def create_app(service) -> Flask:
     def voice_test():
         if service.controller.state != "rust":
             return error("Wacht tot de huidige sessie klaar is.", 409)
-        name = service.config_store.get()["hulpknop"]["gebruiker"].get("naam") or ""
-        text = f"Hallo{' ' + name if name else ''}, zo klink ik als je op de blauwe knop drukt."
+        config = service.config_store.get()
+        name = config["hulpknop"]["gebruiker"].get("naam") or ""
+        if taal.is_engels(config):
+            text = f"Hello{' ' + name if name else ''}, this is how I sound when you press the blue button."
+        else:
+            text = f"Hallo{' ' + name if name else ''}, zo klink ik als je op de blauwe knop drukt."
         service.assistant.announce(text)
         return jsonify({"ok": True, "stem": service.voice.mode()})
 
@@ -285,6 +364,25 @@ def create_app(service) -> Flask:
         service.memory.clear_conversations()
         return jsonify({"ok": True})
 
+    @app.get("/api/hulp/samenvattingen")
+    def summaries():
+        return jsonify(service.memory.summaries()[::-1])
+
+    @app.delete("/api/hulp/samenvattingen")
+    def clear_summaries():
+        service.memory.clear_summaries()
+        return jsonify({"ok": True})
+
+    @app.get("/api/hulp/kosten")
+    def costs():
+        """Kosten en snelheid van de hulpknop: totalen per dag en de laatste aanroepen."""
+        return jsonify({"dagen": service.costs.daily_totals(), "recent": service.costs.recent(20)})
+
+    @app.delete("/api/hulp/kosten")
+    def clear_costs():
+        service.costs.clear()
+        return jsonify({"ok": True})
+
     # --- logboek ----------------------------------------------------------------------
 
     @app.get("/api/logboek")
@@ -300,6 +398,92 @@ def create_app(service) -> Flask:
     def clear_logbook():
         service.logbook.clear()
         return jsonify({"ok": True})
+
+    # --- cloud ------------------------------------------------------------------------
+
+    def cloud_overview_json() -> dict:
+        # Koppelmodus starten kan alleen op de slingbag zelf; in de simulatie (zonder knoppen) ook via de app.
+        return {**service.cloud.overview(), "koppelmodus_via_app": bool(service.panel.simulated)}
+
+    @app.get("/api/cloud")
+    def cloud_overview():
+        return jsonify(cloud_overview_json())
+
+    @app.post("/api/cloud/koppelen")
+    def cloud_pair():
+        """Koppelen met een koppelcode. Dezelfde regels als de hotspotpagina en bluetooth: alleen in
+        koppelmodus, niet als de slingbag al gekoppeld is, en alleen met een vertrouwd cloudadres."""
+        if not service.cloud.pairing_mode():
+            return error(PAIRING_MODE_HINT, 403)
+        if service.cloud.paired():
+            return error("De slingbag is al gekoppeld. Ontkoppel eerst.", 409)
+        data = body()
+        address = str(data.get("api_adres") or "").strip() or None
+        try:
+            service.cloud.check_api_base(address)
+            service.cloud.pair(str(data.get("code", "")), address)
+        except ProtocolError as exc:
+            status = {"niet_toegestaan": 403, "al_gekoppeld": 409}.get(exc.code, 422)
+            return error(str(exc), status)
+        except CloudError as exc:
+            return error(str(exc), 502)
+        return jsonify(cloud_overview_json())
+
+    @app.post("/api/cloud/ontkoppelen")
+    def cloud_unpair():
+        """Ontkoppelen kan alleen in koppelmodus (dezelfde controle als koppelen), zodat iemand op het
+        netwerk de slingbag niet kan ontkoppelen en daarna aan een eigen cloud koppelen. Heeft de cloud
+        de slingbag al ingetrokken, dan mag opruimen ook zonder koppelmodus."""
+        try:
+            told = service.cloud.unpair()
+        except ProtocolError as exc:
+            return error(str(exc), 403)
+        return jsonify({**cloud_overview_json(), "cloud_ingelicht": told})
+
+    @app.post("/api/cloud/sync")
+    def cloud_sync():
+        if not service.cloud.paired():
+            return error("De slingbag is niet gekoppeld.", 409)
+        service.cloud.sync_now()
+        return jsonify({"ok": True})
+
+    @app.post("/api/cloud/koppelmodus")
+    def cloud_pairing_mode():
+        """Alleen in de simulatie: op een echte slingbag start de koppelmodus met het knopgebaar
+        (geel en blauw 5 seconden), zodat iemand op het netwerk de slingbag niet kan overnemen."""
+        if not service.panel.simulated:
+            return error("De koppelmodus start je op de slingbag zelf: houd geel en blauw samen 5 seconden vast.",
+                         403)
+        service.cloud.start_pairing_mode()
+        return jsonify(cloud_overview_json())
+
+    @app.get("/api/cloud/setup")
+    def cloud_setup_state():
+        return jsonify({**service.cloud.setup_state(), "koppelmodus": service.cloud.pairing_mode(),
+                        "gekoppeld": service.cloud.paired(), "naam": service.cloud.identity.ble_name})
+
+    @app.post("/api/cloud/setup")
+    def cloud_setup():
+        """Hetzelfde setupbericht als via bluetooth, maar dan vanaf de koppelpagina (hotspot)."""
+        message = {"t": "setup", "wifi": None, "claim_code": None, **body()}
+        if not service.cloud.pairing_mode():
+            return error(PAIRING_MODE_HINT, 403)
+        if message.get("claim_code") is not None and service.cloud.paired():
+            return error("De slingbag is al gekoppeld. Ontkoppel eerst.", 409)
+
+        def run():
+            try:
+                service.cloud.handle_setup(message, relay=False)
+            except ProtocolError as exc:
+                service.cloud.setup_stage("koppelen_fout", str(exc))
+
+        # Eerst de vorm controleren (zonder iets te doen), daarna op de achtergrond verbinden en koppelen.
+        try:
+            _check_setup(message)
+        except ProtocolError as exc:
+            return error(str(exc), 422)
+        threading.Thread(target=run, name="cloud-setup", daemon=True).start()
+        return jsonify({"ok": True}), 202
 
     # --- systeem ----------------------------------------------------------------------
 

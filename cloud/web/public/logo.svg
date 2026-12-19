@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 236 64" role="img" aria-label="Slingbag">
+  <defs><clipPath id="t"><rect width="64" height="64" rx="15"/></clipPath></defs>
+  <rect width="64" height="64" rx="15" fill="#1D5BD8"/>
+  <g clip-path="url(#t)"><path d="M21 31L58 -3" fill="none" stroke="#E8B931" stroke-width="6.5"/></g>
+  <path d="M13 31.5C13 28.5 15.5 26 18.5 26H43.5C46.5 26 49 28.5 49 31.5V46C49 50.4 45.4 54 41 54H21C16.6 54 13 50.4 13 46Z" fill="#fff"/>
+  <path d="M14 33Q31 43.5 48 33" fill="none" stroke="#1D5BD8" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M31 50.5C26.6 47.4 25.4 45.2 25.4 43.6C25.4 42 26.6 41 27.9 41C29.3 41 30.4 41.8 31 42.9C31.6 41.8 32.7 41 34.1 41C35.4 41 36.6 42 36.6 43.6C36.6 45.2 35.4 47.4 31 50.5Z" fill="#1D5BD8" transform="translate(0 1.1)"/>
+  <text x="78" y="43" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="32" font-weight="700" letter-spacing="-0.6" fill="#0E1726">slingbag</text>
+</svg>

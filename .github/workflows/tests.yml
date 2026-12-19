@@ -1,10 +1,20 @@
 name: tests
 
-# Draait bij elke pull request naar main en als eerste stap van beta.yml en release.yml.
+# Software op de Pi (Python): tests met dekking. Draait bij elke pull request naar main of testing,
+# bij elke push naar een platformbranch en als eerste stap van beta.yml en release.yml.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, testing]
+  push:
+    branches: [slingbag-platform, "warroom/**"]
   workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   tests:
@@ -14,7 +24,16 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"  # gelijk aan Raspberry Pi OS Bookworm
-      - run: pip install flask waitress pytest
-      - run: python -m pytest -q
+      - run: pip install flask waitress pytest pytest-cov
+      - name: Tests met dekking
+        run: python -m pytest -q --cov=slingbag --cov-report=term --cov-report=xml
+      - name: Dekking samenvatten
+        run: |
+          python -m coverage report --skip-empty | tail -n 1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: python-dekking
+          path: coverage.xml
+          retention-days: 14
       - name: Shellscripts controleren
         run: for f in install.sh deploy/*.sh; do bash -n "$f"; done

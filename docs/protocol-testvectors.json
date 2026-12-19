@@ -1,0 +1,499 @@
+{
+  "description": "Ed25519-testvectoren voor het slingbag-syncprotocol (docs/protocol.md). Sleutels komen uit vaste seeds en zijn alleen voor tests.",
+  "generator": "cloud/api/cmd/testvectors",
+  "protocol_version": 1,
+  "signing_input_rule": "UTF-8(domain) || 0x0A || canonical_json(message zonder veld \"signature\")",
+  "domains": {
+    "challenge": "slingbag/challenge/v1",
+    "command": "slingbag/command/v1",
+    "device_auth": "slingbag/device-auth/v1",
+    "device_report": "slingbag/device-report/v1",
+    "device_token": "slingbag/device-token/v1",
+    "event_ack": "slingbag/event-ack/v1",
+    "event_batch": "slingbag/events/v1",
+    "pairing_claim": "slingbag/pairing-claim/v1",
+    "relay": "slingbag/relay/v1",
+    "settings": "slingbag/settings/v1"
+  },
+  "keys": {
+    "cloud": {
+      "key_id": "cloud-test-1",
+      "seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+      "fingerprint": "56475aa75463474c"
+    },
+    "device": {
+      "seed_hex": "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100",
+      "public_key": "cSZR9FC6BbY4mLme9fe6RWMujiUn9_cVzWcexAJMxR4",
+      "fingerprint": "141ddf2e77d4f690"
+    }
+  },
+  "canonical_json": [
+    {
+      "name": "sleutels sorteren, ook genest en niet-ASCII",
+      "input": "{\"b\":1,\"a\":{\"d\":true,\"c\":null},\"é\":\"x\",\"Z\":0}",
+      "canonical": "{\"Z\":0,\"a\":{\"c\":null,\"d\":true},\"b\":1,\"é\":\"x\"}"
+    },
+    {
+      "name": "witruimte weg",
+      "input": " {\n  \"lijst\" : [ 1 , 2 ,\t3 ] ,\r\n \"leeg\" : { } , \"niets\": [ ] }\n",
+      "canonical": "{\"leeg\":{},\"lijst\":[1,2,3],\"niets\":[]}"
+    },
+    {
+      "name": "escapes in strings",
+      "input": "{\"s\":\"regel\\neen\\ttab \\\"aanhaling\\\" \\\\ \\/ \\u0001\\u001f\\u007f é ☕ 😀 \u2028 <&>\"}",
+      "canonical": "{\"s\":\"regel\\neen\\ttab \\\"aanhaling\\\" \\\\ / \\u0001\\u001f é ☕ 😀 \u2028 <&>\"}"
+    },
+    {
+      "name": "korte escapes voor stuurtekens",
+      "input": "[\"\\b\\f\\n\\r\\t\\u000b\"]",
+      "canonical": "[\"\\b\\f\\n\\r\\t\\u000b\"]"
+    },
+    {
+      "name": "getallen",
+      "input": "[0,-0,1.0,1e2,0.9,-1.5,1.60,0.0001,123456789012345.6,9007199254740991,-9007199254740991,2.50,1E3,0.1e1]",
+      "canonical": "[0,0,1,100,0.9,-1.5,1.6,0.0001,123456789012345.6,9007199254740991,-9007199254740991,2.5,1000,1]"
+    },
+    {
+      "name": "groot geheel getal met exponent",
+      "input": "[1.5e15]",
+      "canonical": "[1500000000000000]"
+    },
+    {
+      "name": "fout: dubbele sleutel",
+      "input": "{\"a\":1,\"a\":2}",
+      "error": true
+    },
+    {
+      "name": "fout: geheel getal te groot",
+      "input": "[9007199254740992]",
+      "error": true
+    },
+    {
+      "name": "fout: breuk te klein",
+      "input": "[0.00001]",
+      "error": true
+    },
+    {
+      "name": "fout: breuk te groot",
+      "input": "[1000000000000000.5]",
+      "error": true
+    },
+    {
+      "name": "fout: losse surrogaat",
+      "input": "[\"\\ud800\"]",
+      "error": true
+    },
+    {
+      "name": "fout: stuurteken zonder escape",
+      "input": "[\"a\u0001b\"]",
+      "error": true
+    },
+    {
+      "name": "fout: extra tekens",
+      "input": "{} {}",
+      "error": true
+    },
+    {
+      "name": "fout: voorloopnul",
+      "input": "[01]",
+      "error": true
+    }
+  ],
+  "settings_package": {
+    "domain": "slingbag/settings/v1",
+    "signed_by": "cloud",
+    "message": {
+      "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+      "issued_at": "2026-11-30T09:15:00Z",
+      "key_id": "cloud-test-1",
+      "payload": {
+        "activiteiten": [
+          {
+            "afsluiting": {
+              "opname": null,
+              "tekst": "Goed gedaan. Geniet van je koffie!"
+            },
+            "en": {
+              "naam": "making coffee",
+              "stappen": []
+            },
+            "id": "koffie",
+            "naam": "koffiezetten",
+            "stappen": [
+              {
+                "kort": "Kopje pakken.",
+                "opname": null,
+                "tekst": "Pak je favoriete kopje."
+              },
+              {
+                "opname": null,
+                "tekst": "Zet het kopje onder het koffiezetapparaat."
+              },
+              {
+                "kort": "Knop indrukken.",
+                "opname": null,
+                "tekst": "Druk op de knop van het apparaat."
+              }
+            ],
+            "uitnodiging": {
+              "opname": null,
+              "tekst": "Het is koffietijd ☕. Wil je koffiezetten?"
+            }
+          }
+        ],
+        "hulpknop": {
+          "actief": true,
+          "begeleider": {
+            "bereikbaar": true,
+            "naam": "Team De Linde",
+            "relatie": "zorgteam",
+            "tijden": [
+              {
+                "dagen": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5
+                ],
+                "tot": "17:00",
+                "van": "08:00"
+              }
+            ]
+          },
+          "bewaartermijn_dagen": 7,
+          "gebruiker": {
+            "aanspreekvorm": "u",
+            "naam": "Cliënt A",
+            "noodplan": "Bel 112 bij direct gevaar.",
+            "over": "Houdt van \"oude\" liedjes\nen de tuin."
+          },
+          "geheugen_bijwerken": true,
+          "gesprek_max_min": 20,
+          "gesprekken_bewaren": false,
+          "spreekpauze_s": 1.6,
+          "stilte_s": 10,
+          "transcripten_delen": false
+        },
+        "lampje": "discreet",
+        "planning": [
+          {
+            "actief": true,
+            "activiteit": "koffie",
+            "dagen": [
+              1,
+              2,
+              3,
+              4,
+              5
+            ],
+            "id": "p-koffie-1",
+            "tijd": "10:30"
+          }
+        ],
+        "profiel": "standaard",
+        "profielen": [
+          {
+            "antwoord_wachttijd_s": 60,
+            "id": "standaard",
+            "knopuitleg": true,
+            "korte_stappen": false,
+            "naam": "Standaard",
+            "spreeksnelheid": 1
+          },
+          {
+            "antwoord_wachttijd_s": 120,
+            "id": "rustig",
+            "knopuitleg": true,
+            "korte_stappen": true,
+            "naam": "Rustig",
+            "spreeksnelheid": 0.85
+          }
+        ],
+        "taal": "nl",
+        "tijden": {
+          "pauze_max_min": 30,
+          "sessie_max_min": 90,
+          "uitstel_min": 15
+        },
+        "volume": 70
+      },
+      "signature": "QfFV9iUS8igfI2iaA_uQXSWrlVJmrzqUQRg9SY1aXIQwheUqALdI441MmRRF8DTrfCZnBdzMdhB4kWEybt86Dg",
+      "version": 42
+    },
+    "unsigned_canonical": "{\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"issued_at\":\"2026-11-30T09:15:00Z\",\"key_id\":\"cloud-test-1\",\"payload\":{\"activiteiten\":[{\"afsluiting\":{\"opname\":null,\"tekst\":\"Goed gedaan. Geniet van je koffie!\"},\"en\":{\"naam\":\"making coffee\",\"stappen\":[]},\"id\":\"koffie\",\"naam\":\"koffiezetten\",\"stappen\":[{\"kort\":\"Kopje pakken.\",\"opname\":null,\"tekst\":\"Pak je favoriete kopje.\"},{\"opname\":null,\"tekst\":\"Zet het kopje onder het koffiezetapparaat.\"},{\"kort\":\"Knop indrukken.\",\"opname\":null,\"tekst\":\"Druk op de knop van het apparaat.\"}],\"uitnodiging\":{\"opname\":null,\"tekst\":\"Het is koffietijd ☕. Wil je koffiezetten?\"}}],\"hulpknop\":{\"actief\":true,\"begeleider\":{\"bereikbaar\":true,\"naam\":\"Team De Linde\",\"relatie\":\"zorgteam\",\"tijden\":[{\"dagen\":[1,2,3,4,5],\"tot\":\"17:00\",\"van\":\"08:00\"}]},\"bewaartermijn_dagen\":7,\"gebruiker\":{\"aanspreekvorm\":\"u\",\"naam\":\"Cliënt A\",\"noodplan\":\"Bel 112 bij direct gevaar.\",\"over\":\"Houdt van \\\"oude\\\" liedjes\\nen de tuin.\"},\"geheugen_bijwerken\":true,\"gesprek_max_min\":20,\"gesprekken_bewaren\":false,\"spreekpauze_s\":1.6,\"stilte_s\":10,\"transcripten_delen\":false},\"lampje\":\"discreet\",\"planning\":[{\"actief\":true,\"activiteit\":\"koffie\",\"dagen\":[1,2,3,4,5],\"id\":\"p-koffie-1\",\"tijd\":\"10:30\"}],\"profiel\":\"standaard\",\"profielen\":[{\"antwoord_wachttijd_s\":60,\"id\":\"standaard\",\"knopuitleg\":true,\"korte_stappen\":false,\"naam\":\"Standaard\",\"spreeksnelheid\":1},{\"antwoord_wachttijd_s\":120,\"id\":\"rustig\",\"knopuitleg\":true,\"korte_stappen\":true,\"naam\":\"Rustig\",\"spreeksnelheid\":0.85}],\"taal\":\"nl\",\"tijden\":{\"pauze_max_min\":30,\"sessie_max_min\":90,\"uitstel_min\":15},\"volume\":70},\"version\":42}",
+    "signing_input_hex": "736c696e676261672f73657474696e67732f76310a7b226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c226973737565645f6174223a22323032362d31312d33305430393a31353a30305a222c226b65795f6964223a22636c6f75642d746573742d31222c227061796c6f6164223a7b2261637469766974656974656e223a5b7b226166736c756974696e67223a7b226f706e616d65223a6e756c6c2c2274656b7374223a22476f65642067656461616e2e2047656e6965742076616e206a65206b6f6666696521227d2c22656e223a7b226e61616d223a226d616b696e6720636f66666565222c227374617070656e223a5b5d7d2c226964223a226b6f66666965222c226e61616d223a226b6f666669657a657474656e222c227374617070656e223a5b7b226b6f7274223a224b6f706a652070616b6b656e2e222c226f706e616d65223a6e756c6c2c2274656b7374223a2250616b206a65206661766f7269657465206b6f706a652e227d2c7b226f706e616d65223a6e756c6c2c2274656b7374223a225a657420686574206b6f706a65206f6e64657220686574206b6f666669657a657461707061726161742e227d2c7b226b6f7274223a224b6e6f7020696e6472756b6b656e2e222c226f706e616d65223a6e756c6c2c2274656b7374223a224472756b206f70206465206b6e6f702076616e206865742061707061726161742e227d5d2c227569746e6f646967696e67223a7b226f706e616d65223a6e756c6c2c2274656b7374223a22486574206973206b6f6666696574696a6420e298952e2057696c206a65206b6f666669657a657474656e3f227d7d5d2c2268756c706b6e6f70223a7b22616374696566223a747275652c22626567656c6569646572223a7b2262657265696b62616172223a747275652c226e61616d223a225465616d204465204c696e6465222c2272656c61746965223a227a6f72677465616d222c2274696a64656e223a5b7b22646167656e223a5b312c322c332c342c355d2c22746f74223a2231373a3030222c2276616e223a2230383a3030227d5d7d2c226265776161727465726d696a6e5f646167656e223a372c226765627275696b6572223a7b2261616e73707265656b766f726d223a2275222c226e61616d223a22436c69c3ab6e742041222c226e6f6f64706c616e223a2242656c203131322062696a20646972656374206765766161722e222c226f766572223a22486f7564742076616e205c226f7564655c22206c6965646a65735c6e656e206465207475696e2e227d2c22676568657567656e5f62696a7765726b656e223a747275652c226765737072656b5f6d61785f6d696e223a32302c226765737072656b6b656e5f6265776172656e223a66616c73652c2273707265656b7061757a655f73223a312e362c227374696c74655f73223a31302c227472616e736372697074656e5f64656c656e223a66616c73657d2c226c616d706a65223a226469736372656574222c22706c616e6e696e67223a5b7b22616374696566223a747275652c2261637469766974656974223a226b6f66666965222c22646167656e223a5b312c322c332c342c355d2c226964223a22702d6b6f666669652d31222c2274696a64223a2231303a3330227d5d2c2270726f6669656c223a227374616e6461617264222c2270726f6669656c656e223a5b7b22616e74776f6f72645f776163687474696a645f73223a36302c226964223a227374616e6461617264222c226b6e6f707569746c6567223a747275652c226b6f7274655f7374617070656e223a66616c73652c226e61616d223a225374616e6461617264222c2273707265656b736e656c68656964223a317d2c7b22616e74776f6f72645f776163687474696a645f73223a3132302c226964223a22727573746967222c226b6e6f707569746c6567223a747275652c226b6f7274655f7374617070656e223a747275652c226e61616d223a22527573746967222c2273707265656b736e656c68656964223a302e38357d5d2c227461616c223a226e6c222c2274696a64656e223a7b227061757a655f6d61785f6d696e223a33302c227365737369655f6d61785f6d696e223a39302c227569747374656c5f6d696e223a31357d2c22766f6c756d65223a37307d2c2276657273696f6e223a34327d",
+    "signature": "QfFV9iUS8igfI2iaA_uQXSWrlVJmrzqUQRg9SY1aXIQwheUqALdI441MmRRF8DTrfCZnBdzMdhB4kWEybt86Dg"
+  },
+  "command_token": {
+    "domain": "slingbag/command/v1",
+    "signed_by": "cloud",
+    "message": {
+      "args": {
+        "stap": -10
+      },
+      "cmd_id": "c0ffee00-1111-4222-8333-444455556666",
+      "command": "volume",
+      "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+      "expires_at": "2026-11-30T09:21:00Z",
+      "issued_at": "2026-11-30T09:20:00Z",
+      "key_id": "cloud-test-1",
+      "signature": "pwVzg3QCdP-EJbMGEfJ-8-9kqhNxyleYK5tgxGpf9HZGT2SDMZjGoUB_pLDGFNd1MeZHMZMIufe-WNp509mDAA"
+    },
+    "unsigned_canonical": "{\"args\":{\"stap\":-10},\"cmd_id\":\"c0ffee00-1111-4222-8333-444455556666\",\"command\":\"volume\",\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"expires_at\":\"2026-11-30T09:21:00Z\",\"issued_at\":\"2026-11-30T09:20:00Z\",\"key_id\":\"cloud-test-1\"}",
+    "signing_input_hex": "736c696e676261672f636f6d6d616e642f76310a7b2261726773223a7b2273746170223a2d31307d2c22636d645f6964223a2263306666656530302d313131312d343232322d383333332d343434343535353536363636222c22636f6d6d616e64223a22766f6c756d65222c226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c22657870697265735f6174223a22323032362d31312d33305430393a32313a30305a222c226973737565645f6174223a22323032362d31312d33305430393a32303a30305a222c226b65795f6964223a22636c6f75642d746573742d31227d",
+    "signature": "pwVzg3QCdP-EJbMGEfJ-8-9kqhNxyleYK5tgxGpf9HZGT2SDMZjGoUB_pLDGFNd1MeZHMZMIufe-WNp509mDAA"
+  },
+  "device_challenge": {
+    "challenge": {
+      "domain": "slingbag/challenge/v1",
+      "signed_by": "cloud",
+      "message": {
+        "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+        "expires_at": "2026-11-30T09:01:00Z",
+        "key_id": "cloud-test-1",
+        "nonce": "obLD1OX2BxgpOktcbX6PkKGyw9Tl9gcYKTpLXG1-j5A",
+        "signature": "cePe9si1Cv8K867tYjF6wCXPV0eDu9KFk1P6fmAJKEPnmHLk6220giKjdyIaZ0ubPXU6mRnPMqeCeo6YjYZeAg"
+      },
+      "unsigned_canonical": "{\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"expires_at\":\"2026-11-30T09:01:00Z\",\"key_id\":\"cloud-test-1\",\"nonce\":\"obLD1OX2BxgpOktcbX6PkKGyw9Tl9gcYKTpLXG1-j5A\"}",
+      "signing_input_hex": "736c696e676261672f6368616c6c656e67652f76310a7b226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c22657870697265735f6174223a22323032362d31312d33305430393a30313a30305a222c226b65795f6964223a22636c6f75642d746573742d31222c226e6f6e6365223a226f624c44314f5832427867704f6b7463625836506b4b47797739546c396763594b54704c5847312d6a3541227d",
+      "signature": "cePe9si1Cv8K867tYjF6wCXPV0eDu9KFk1P6fmAJKEPnmHLk6220giKjdyIaZ0ubPXU6mRnPMqeCeo6YjYZeAg"
+    },
+    "response": {
+      "challenge": {
+        "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+        "expires_at": "2026-11-30T09:01:00Z",
+        "key_id": "cloud-test-1",
+        "nonce": "obLD1OX2BxgpOktcbX6PkKGyw9Tl9gcYKTpLXG1-j5A",
+        "signature": "cePe9si1Cv8K867tYjF6wCXPV0eDu9KFk1P6fmAJKEPnmHLk6220giKjdyIaZ0ubPXU6mRnPMqeCeo6YjYZeAg"
+      },
+      "device_signature": "V0ypK4OcbgOqHCY9zAK8pSoquaQ0LcOxQ5z8nhf_OtUiCvrW370Jtfozk9dcAqscOcbc-FY4-wGz3prZk3GqDA"
+    },
+    "device_signed_canonical": "{\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"expires_at\":\"2026-11-30T09:01:00Z\",\"key_id\":\"cloud-test-1\",\"nonce\":\"obLD1OX2BxgpOktcbX6PkKGyw9Tl9gcYKTpLXG1-j5A\",\"signature\":\"cePe9si1Cv8K867tYjF6wCXPV0eDu9KFk1P6fmAJKEPnmHLk6220giKjdyIaZ0ubPXU6mRnPMqeCeo6YjYZeAg\"}",
+    "device_signing_input_hex": "736c696e676261672f6465766963652d617574682f76310a7b226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c22657870697265735f6174223a22323032362d31312d33305430393a30313a30305a222c226b65795f6964223a22636c6f75642d746573742d31222c226e6f6e6365223a226f624c44314f5832427867704f6b7463625836506b4b47797739546c396763594b54704c5847312d6a3541222c227369676e6174757265223a2263655065397369314376384b38363774596a4636774358505630654475394b466b315036666d414a4b45506e6d484c6b3632323067694b6a647949615a307562505855366d526e504d716543656f36596a595a654167227d",
+    "device_signature": "V0ypK4OcbgOqHCY9zAK8pSoquaQ0LcOxQ5z8nhf_OtUiCvrW370Jtfozk9dcAqscOcbc-FY4-wGz3prZk3GqDA",
+    "verify_at": "2026-11-30T09:00:30Z"
+  },
+  "device_token": {
+    "claims": {
+      "client_id": "7c3e9a10-2f4b-4c6d-8e0f-1a2b3c4d5e6f",
+      "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+      "exp": "2026-11-30T09:15:30Z",
+      "iat": "2026-11-30T09:00:30Z",
+      "key_id": "cloud-test-1",
+      "org_id": "0e6f2c4a-1b3d-4e5f-8a9b-0c1d2e3f4a5b"
+    },
+    "claims_canonical": "{\"client_id\":\"7c3e9a10-2f4b-4c6d-8e0f-1a2b3c4d5e6f\",\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"exp\":\"2026-11-30T09:15:30Z\",\"iat\":\"2026-11-30T09:00:30Z\",\"key_id\":\"cloud-test-1\",\"org_id\":\"0e6f2c4a-1b3d-4e5f-8a9b-0c1d2e3f4a5b\"}",
+    "token": "sbd1.eyJjbGllbnRfaWQiOiI3YzNlOWExMC0yZjRiLTRjNmQtOGUwZi0xYTJiM2M0ZDVlNmYiLCJkZXZpY2VfaWQiOiI1YjBmM2E1Mi04YzFlLTRkN2EtOWYyYi02ZTRjMWQyYTNiNGMiLCJleHAiOiIyMDI2LTExLTMwVDA5OjE1OjMwWiIsImlhdCI6IjIwMjYtMTEtMzBUMDk6MDA6MzBaIiwia2V5X2lkIjoiY2xvdWQtdGVzdC0xIiwib3JnX2lkIjoiMGU2ZjJjNGEtMWIzZC00ZTVmLThhOWItMGMxZDJlM2Y0YTViIn0.zwFk7QIa_YcMRwPid7rUAtO-sste9oaO0GAqxQfFE4xB-FzJ57lMG_70C_D3RnGhTlBgFHzf9xPwP6ObOoJ6Dw",
+    "verify_at": "2026-11-30T09:05:00Z"
+  },
+  "pairing_claim": {
+    "domain": "slingbag/pairing-claim/v1",
+    "signed_by": "device",
+    "message": {
+      "code": "K7QM-4R9X",
+      "device_info": {
+        "model": "Raspberry Pi 3B",
+        "software": "0.6.0"
+      },
+      "proof": "r3WFkiJ8fqEHLxMMUvLnLWXpa5KEz94lX2jXSV8JSGsiqx1PymrMvg2c8MD5Ls2zTsYtgqtwI69lzXfBe3RFBA",
+      "public_key": "cSZR9FC6BbY4mLme9fe6RWMujiUn9_cVzWcexAJMxR4"
+    },
+    "unsigned_canonical": "{\"code\":\"K7QM4R9X\",\"public_key\":\"cSZR9FC6BbY4mLme9fe6RWMujiUn9_cVzWcexAJMxR4\"}",
+    "signing_input_hex": "736c696e676261672f70616972696e672d636c61696d2f76310a7b22636f6465223a224b37514d34523958222c227075626c69635f6b6579223a2263535a5239464336426259346d4c6d653966653652574d756a69556e395f63567a57636578414a4d785234227d",
+    "signature": "r3WFkiJ8fqEHLxMMUvLnLWXpa5KEz94lX2jXSV8JSGsiqx1PymrMvg2c8MD5Ls2zTsYtgqtwI69lzXfBe3RFBA"
+  },
+  "event_batch": {
+    "domain": "slingbag/events/v1",
+    "signed_by": "device",
+    "message": {
+      "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+      "events": [
+        {
+          "activity": "koffie",
+          "detail": "bron: planning; profiel standaard",
+          "seq": 101,
+          "session": "s-8f2a",
+          "state": "uitnodiging",
+          "step": null,
+          "ts": "2026-11-30T10:30:00+01:00",
+          "type": "uitnodiging"
+        },
+        {
+          "activity": "koffie",
+          "detail": "beginnen",
+          "seq": 102,
+          "session": "s-8f2a",
+          "state": "keuze",
+          "step": null,
+          "ts": "2026-11-30T10:30:20+01:00",
+          "type": "keuze"
+        },
+        {
+          "activity": "",
+          "detail": "",
+          "seq": 103,
+          "session": "",
+          "state": "rust",
+          "step": null,
+          "summary": {
+            "category": "orientatie",
+            "duration_s": 95,
+            "misunderstandings": 1,
+            "outcome": "opgelost",
+            "started_at": "2026-11-30T14:00:36+01:00",
+            "text": "Vroeg welke dag het is en of er vandaag bezoek komt.",
+            "turns": 4,
+            "urgent": false
+          },
+          "ts": "2026-11-30T14:02:11+01:00",
+          "type": "gesprek_samenvatting"
+        },
+        {
+          "activity": "",
+          "detail": "",
+          "help_request": {
+            "category": "praktisch",
+            "outcome": "begeleider_gemeld",
+            "reason": "Zoekt waar de borden staan.",
+            "requested_at": "2026-11-30T14:05:02+01:00",
+            "urgent": false
+          },
+          "seq": 104,
+          "session": "",
+          "state": "hulpgesprek",
+          "step": null,
+          "ts": "2026-11-30T14:05:02+01:00",
+          "type": "hulpvraag"
+        }
+      ],
+      "signature": "Jfr1rrv6wOzO9ewzNF7VCBDayszTrJ78SvBdqXqnbKws6247qLgenr1EIOnug2-tlQDoLFq4FoJFjfOiF2ULAQ"
+    },
+    "unsigned_canonical": "{\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"events\":[{\"activity\":\"koffie\",\"detail\":\"bron: planning; profiel standaard\",\"seq\":101,\"session\":\"s-8f2a\",\"state\":\"uitnodiging\",\"step\":null,\"ts\":\"2026-11-30T10:30:00+01:00\",\"type\":\"uitnodiging\"},{\"activity\":\"koffie\",\"detail\":\"beginnen\",\"seq\":102,\"session\":\"s-8f2a\",\"state\":\"keuze\",\"step\":null,\"ts\":\"2026-11-30T10:30:20+01:00\",\"type\":\"keuze\"},{\"activity\":\"\",\"detail\":\"\",\"seq\":103,\"session\":\"\",\"state\":\"rust\",\"step\":null,\"summary\":{\"category\":\"orientatie\",\"duration_s\":95,\"misunderstandings\":1,\"outcome\":\"opgelost\",\"started_at\":\"2026-11-30T14:00:36+01:00\",\"text\":\"Vroeg welke dag het is en of er vandaag bezoek komt.\",\"turns\":4,\"urgent\":false},\"ts\":\"2026-11-30T14:02:11+01:00\",\"type\":\"gesprek_samenvatting\"},{\"activity\":\"\",\"detail\":\"\",\"help_request\":{\"category\":\"praktisch\",\"outcome\":\"begeleider_gemeld\",\"reason\":\"Zoekt waar de borden staan.\",\"requested_at\":\"2026-11-30T14:05:02+01:00\",\"urgent\":false},\"seq\":104,\"session\":\"\",\"state\":\"hulpgesprek\",\"step\":null,\"ts\":\"2026-11-30T14:05:02+01:00\",\"type\":\"hulpvraag\"}]}",
+    "signing_input_hex": "736c696e676261672f6576656e74732f76310a7b226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c226576656e7473223a5b7b226163746976697479223a226b6f66666965222c2264657461696c223a2262726f6e3a20706c616e6e696e673b2070726f6669656c207374616e6461617264222c22736571223a3130312c2273657373696f6e223a22732d38663261222c227374617465223a227569746e6f646967696e67222c2273746570223a6e756c6c2c227473223a22323032362d31312d33305431303a33303a30302b30313a3030222c2274797065223a227569746e6f646967696e67227d2c7b226163746976697479223a226b6f66666965222c2264657461696c223a22626567696e6e656e222c22736571223a3130322c2273657373696f6e223a22732d38663261222c227374617465223a226b65757a65222c2273746570223a6e756c6c2c227473223a22323032362d31312d33305431303a33303a32302b30313a3030222c2274797065223a226b65757a65227d2c7b226163746976697479223a22222c2264657461696c223a22222c22736571223a3130332c2273657373696f6e223a22222c227374617465223a2272757374222c2273746570223a6e756c6c2c2273756d6d617279223a7b2263617465676f7279223a226f7269656e7461746965222c226475726174696f6e5f73223a39352c226d6973756e6465727374616e64696e6773223a312c226f7574636f6d65223a226f7067656c6f7374222c22737461727465645f6174223a22323032362d31312d33305431343a30303a33362b30313a3030222c2274657874223a2256726f65672077656c6b65206461672068657420697320656e206f662065722076616e646161672062657a6f656b206b6f6d742e222c227475726e73223a342c22757267656e74223a66616c73657d2c227473223a22323032362d31312d33305431343a30323a31312b30313a3030222c2274797065223a226765737072656b5f73616d656e76617474696e67227d2c7b226163746976697479223a22222c2264657461696c223a22222c2268656c705f72657175657374223a7b2263617465676f7279223a227072616b7469736368222c226f7574636f6d65223a22626567656c65696465725f67656d656c64222c22726561736f6e223a225a6f656b74207761617220646520626f7264656e20737461616e2e222c227265717565737465645f6174223a22323032362d31312d33305431343a30353a30322b30313a3030222c22757267656e74223a66616c73657d2c22736571223a3130342c2273657373696f6e223a22222c227374617465223a2268756c706765737072656b222c2273746570223a6e756c6c2c227473223a22323032362d31312d33305431343a30353a30322b30313a3030222c2274797065223a2268756c707672616167227d5d7d",
+    "signature": "Jfr1rrv6wOzO9ewzNF7VCBDayszTrJ78SvBdqXqnbKws6247qLgenr1EIOnug2-tlQDoLFq4FoJFjfOiF2ULAQ"
+  },
+  "relay_token": {
+    "domain": "slingbag/relay/v1",
+    "signed_by": "cloud",
+    "message": {
+      "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+      "expires_at": "2026-11-30T09:35:00Z",
+      "issued_at": "2026-11-30T09:30:00Z",
+      "key_id": "cloud-test-1",
+      "scope": [
+        "log"
+      ],
+      "signature": "LIJhvillvE5F6kGwQvKDmoqOmZj2Ie3f_ysl5blfXHzNduK2PtiOVpMZC2seppbDVeOe-Z6s4_cjRyM068JjBw"
+    },
+    "unsigned_canonical": "{\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"expires_at\":\"2026-11-30T09:35:00Z\",\"issued_at\":\"2026-11-30T09:30:00Z\",\"key_id\":\"cloud-test-1\",\"scope\":[\"log\"]}",
+    "signing_input_hex": "736c696e676261672f72656c61792f76310a7b226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c22657870697265735f6174223a22323032362d31312d33305430393a33353a30305a222c226973737565645f6174223a22323032362d31312d33305430393a33303a30305a222c226b65795f6964223a22636c6f75642d746573742d31222c2273636f7065223a5b226c6f67225d7d",
+    "signature": "LIJhvillvE5F6kGwQvKDmoqOmZj2Ie3f_ysl5blfXHzNduK2PtiOVpMZC2seppbDVeOe-Z6s4_cjRyM068JjBw"
+  },
+  "device_report": {
+    "domain": "slingbag/device-report/v1",
+    "signed_by": "device",
+    "message": {
+      "body": {
+        "errors": [],
+        "result": "toegepast",
+        "version": 42
+      },
+      "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+      "kind": "settings_result",
+      "signature": "dAdGb0eoIjJwGJsQ9fISNOC3YkcubdLuNlDpx1mEklPPKxwtbozhBXUQ-MKPo1hvCtBk-R7Por2xfLYWGh9IDA",
+      "ts": "2026-11-30T09:16:05Z"
+    },
+    "unsigned_canonical": "{\"body\":{\"errors\":[],\"result\":\"toegepast\",\"version\":42},\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"kind\":\"settings_result\",\"ts\":\"2026-11-30T09:16:05Z\"}",
+    "signing_input_hex": "736c696e676261672f6465766963652d7265706f72742f76310a7b22626f6479223a7b226572726f7273223a5b5d2c22726573756c74223a22746f65676570617374222c2276657273696f6e223a34327d2c226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c226b696e64223a2273657474696e67735f726573756c74222c227473223a22323032362d31312d33305430393a31363a30355a227d",
+    "signature": "dAdGb0eoIjJwGJsQ9fISNOC3YkcubdLuNlDpx1mEklPPKxwtbozhBXUQ-MKPo1hvCtBk-R7Por2xfLYWGh9IDA"
+  },
+  "event_ack": {
+    "domain": "slingbag/event-ack/v1",
+    "signed_by": "cloud",
+    "message": {
+      "ack_seq": 103,
+      "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+      "key_id": "cloud-test-1",
+      "signature": "o-W_9R3zk_vfnuBMUxYBbJZqNWBP9W3u2KK3Oyl313uFgYlGwC0KiShRl-N9qzPhP1TlHzTefmYx9g2ZrsprDQ",
+      "ts": "2026-11-30T13:02:15Z"
+    },
+    "unsigned_canonical": "{\"ack_seq\":103,\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"key_id\":\"cloud-test-1\",\"ts\":\"2026-11-30T13:02:15Z\"}",
+    "signing_input_hex": "736c696e676261672f6576656e742d61636b2f76310a7b2261636b5f736571223a3130332c226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c226b65795f6964223a22636c6f75642d746573742d31222c227473223a22323032362d31312d33305431333a30323a31355a227d",
+    "signature": "o-W_9R3zk_vfnuBMUxYBbJZqNWBP9W3u2KK3Oyl313uFgYlGwC0KiShRl-N9qzPhP1TlHzTefmYx9g2ZrsprDQ"
+  },
+  "device_reports": [
+    {
+      "domain": "slingbag/device-report/v1",
+      "signed_by": "device",
+      "message": {
+        "body": {
+          "cmd_id": "c0ffee00-1111-4222-8333-444455556666",
+          "message": "Volume 50.",
+          "result": "ok",
+          "t": "ack"
+        },
+        "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+        "kind": "command_ack",
+        "signature": "iqX_hTx7i-bfXaHyB4L25OUBS3bPEi8TJOtYeMUsgeoxHCRJZhdqMWGHySeyIyNTLRZIYf7jUGK7pn3ADzKuBw",
+        "ts": "2026-11-30T09:20:05Z"
+      },
+      "unsigned_canonical": "{\"body\":{\"cmd_id\":\"c0ffee00-1111-4222-8333-444455556666\",\"message\":\"Volume 50.\",\"result\":\"ok\",\"t\":\"ack\"},\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"kind\":\"command_ack\",\"ts\":\"2026-11-30T09:20:05Z\"}",
+      "signing_input_hex": "736c696e676261672f6465766963652d7265706f72742f76310a7b22626f6479223a7b22636d645f6964223a2263306666656530302d313131312d343232322d383333332d343434343535353536363636222c226d657373616765223a22566f6c756d652035302e222c22726573756c74223a226f6b222c2274223a2261636b227d2c226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c226b696e64223a22636f6d6d616e645f61636b222c227473223a22323032362d31312d33305430393a32303a30355a227d",
+      "signature": "iqX_hTx7i-bfXaHyB4L25OUBS3bPEi8TJOtYeMUsgeoxHCRJZhdqMWGHySeyIyNTLRZIYf7jUGK7pn3ADzKuBw"
+    },
+    {
+      "domain": "slingbag/device-report/v1",
+      "signed_by": "device",
+      "message": {
+        "body": {
+          "errors": [
+            "Volume moet tussen 0 en 100 liggen."
+          ],
+          "result": "geweigerd",
+          "t": "settings_result",
+          "version": 42
+        },
+        "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+        "kind": "settings_result",
+        "signature": "fWu7Ur2NPQ2hipkOhHYcl91mcVdcOgmAOIjS5JFoRo318JnGgPTVcQPpyjouxpOQ9ALO7V1QrNYHlHroUyIPCQ",
+        "ts": "2026-11-30T09:16:00Z"
+      },
+      "unsigned_canonical": "{\"body\":{\"errors\":[\"Volume moet tussen 0 en 100 liggen.\"],\"result\":\"geweigerd\",\"t\":\"settings_result\",\"version\":42},\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"kind\":\"settings_result\",\"ts\":\"2026-11-30T09:16:00Z\"}",
+      "signing_input_hex": "736c696e676261672f6465766963652d7265706f72742f76310a7b22626f6479223a7b226572726f7273223a5b22566f6c756d65206d6f65742074757373656e203020656e20313030206c696767656e2e225d2c22726573756c74223a22676577656967657264222c2274223a2273657474696e67735f726573756c74222c2276657273696f6e223a34327d2c226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c226b696e64223a2273657474696e67735f726573756c74222c227473223a22323032362d31312d33305430393a31363a30305a227d",
+      "signature": "fWu7Ur2NPQ2hipkOhHYcl91mcVdcOgmAOIjS5JFoRo318JnGgPTVcQPpyjouxpOQ9ALO7V1QrNYHlHroUyIPCQ"
+    },
+    {
+      "domain": "slingbag/device-report/v1",
+      "signed_by": "device",
+      "message": {
+        "body": {
+          "activiteit": "koffie",
+          "fout": null,
+          "hulp_fase": null,
+          "lamp": "aan",
+          "profiel": "standaard",
+          "sessie": "s-8f2a",
+          "settings_version": 42,
+          "software": "0.6.0",
+          "speaker_verbonden": true,
+          "stap": 2,
+          "stappen": 4,
+          "t": "status",
+          "toestand": "begeleiding",
+          "ts": "2026-11-30T10:31:02+01:00",
+          "volume": 60,
+          "waarschuwingen": []
+        },
+        "device_id": "5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c",
+        "kind": "status",
+        "signature": "HpFSJ1cVUXkBm47NSNC4nbrwzPxDKiNgRB7Ffq3U7zOiCj58VVgDweRHb3s8hoZekLVVn_SsYJ1y9PY_uOvcCw",
+        "ts": "2026-11-30T09:31:02Z"
+      },
+      "unsigned_canonical": "{\"body\":{\"activiteit\":\"koffie\",\"fout\":null,\"hulp_fase\":null,\"lamp\":\"aan\",\"profiel\":\"standaard\",\"sessie\":\"s-8f2a\",\"settings_version\":42,\"software\":\"0.6.0\",\"speaker_verbonden\":true,\"stap\":2,\"stappen\":4,\"t\":\"status\",\"toestand\":\"begeleiding\",\"ts\":\"2026-11-30T10:31:02+01:00\",\"volume\":60,\"waarschuwingen\":[]},\"device_id\":\"5b0f3a52-8c1e-4d7a-9f2b-6e4c1d2a3b4c\",\"kind\":\"status\",\"ts\":\"2026-11-30T09:31:02Z\"}",
+      "signing_input_hex": "736c696e676261672f6465766963652d7265706f72742f76310a7b22626f6479223a7b2261637469766974656974223a226b6f66666965222c22666f7574223a6e756c6c2c2268756c705f66617365223a6e756c6c2c226c616d70223a2261616e222c2270726f6669656c223a227374616e6461617264222c22736573736965223a22732d38663261222c2273657474696e67735f76657273696f6e223a34322c22736f667477617265223a22302e362e30222c22737065616b65725f766572626f6e64656e223a747275652c2273746170223a322c227374617070656e223a342c2274223a22737461747573222c22746f657374616e64223a22626567656c656964696e67222c227473223a22323032362d31312d33305431303a33313a30322b30313a3030222c22766f6c756d65223a36302c22776161727363687577696e67656e223a5b5d7d2c226465766963655f6964223a2235623066336135322d386331652d346437612d396632622d366534633164326133623463222c226b696e64223a22737461747573222c227473223a22323032362d31312d33305430393a33313a30325a227d",
+      "signature": "HpFSJ1cVUXkBm47NSNC4nbrwzPxDKiNgRB7Ffq3U7zOiCj58VVgDweRHb3s8hoZekLVVn_SsYJ1y9PY_uOvcCw"
+    }
+  ]
+}

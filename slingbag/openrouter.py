@@ -5,6 +5,9 @@ Alleen de standaardbibliotheek, zodat er op de Pi niets extra geïnstalleerd hoe
 Privacy: elk verzoek vraagt OpenRouter om alleen aanbieders te gebruiken die niets bewaren en
 niet met de gegevens trainen (``zdr`` en ``data_collection: deny``). OpenRouter en de aanbieder
 verwerken het verzoek wel, maar bewaren het niet. Alles wat bewaard wordt, staat op de Pi.
+
+Kosten en snelheid: elk verzoek vraagt OpenRouter om het verbruik mee te sturen (``usage``).
+Per aanroep gaan model, tokens, kosten en duur naar ``on_usage`` (zie kosten.py); nooit tekst.
 """
 
 from __future__ import annotations
@@ -69,18 +72,37 @@ class ChatResult:
     text: str = ""
     tool_calls: list[dict] = field(default_factory=list)
     finish_reason: str | None = None
+    usage: dict | None = None
+
+
+USAGE = {"include": True}  # OpenRouter: verbruik en kosten meesturen in het antwoord
 
 
 class OpenRouterClient:
-    def __init__(self, keys: KeyStore, settings: Callable[[], dict], timeout: float = 30):
+    def __init__(self, keys: KeyStore, settings: Callable[[], dict], timeout: float = 30,
+                 on_usage: Callable[[dict], None] | None = None):
         self.keys = keys
         self.settings = settings  # geeft de actuele hulpknop-instellingen
         self.timeout = timeout
+        self.on_usage = on_usage  # krijgt per aanroep model, tokens, kosten en duur
+        self._prewarm_tokens = 0  # valt terug op 1 als de aanbieder 0 weigert
 
     # --- algemeen ----------------------------------------------------------------
 
     def available(self) -> bool:
         return bool(self.keys.get())
+
+    def _emit(self, soort: str, model: str, began: float, ok: bool, usage: dict | None = None,
+              **extra) -> None:
+        if self.on_usage is None:
+            return
+        from .kosten import usage_fields
+        entry = {"soort": soort, "model": model, "ok": ok, "duur_s": time.monotonic() - began,
+                 **usage_fields(usage), **{k: v for k, v in extra.items() if v is not None}}
+        try:
+            self.on_usage(entry)
+        except Exception:  # loggen mag een gesprek nooit laten mislukken
+            log.exception("Kostenlog bijwerken mislukt")
 
     def _provider(self) -> dict:
         provider = {"data_collection": "deny"}
@@ -125,13 +147,22 @@ class OpenRouterClient:
     # --- spraak naar tekst ------------------------------------------------------------
 
     def transcribe(self, wav: bytes, language: str = "nl") -> str:
+        model = self.settings()["transcriptiemodel"]
         body = {
-            "model": self.settings()["transcriptiemodel"],
+            "model": model,
             "input_audio": {"data": base64.b64encode(wav).decode("ascii"), "format": "wav"},
             "language": language,
+            "usage": USAGE,
         }
-        with self._request("/audio/transcriptions", body, timeout=30) as resp:
-            return (json.load(resp).get("text") or "").strip()
+        began = time.monotonic()
+        try:
+            with self._request("/audio/transcriptions", body, timeout=30) as resp:
+                data = json.load(resp)
+        except AIUnavailable:
+            self._emit("transcriptie", model, began, False)
+            raise
+        self._emit("transcriptie", model, began, True, data.get("usage"))
+        return (data.get("text") or "").strip()
 
     # --- tekst naar spraak --------------------------------------------------------------
 
@@ -145,45 +176,107 @@ class OpenRouterClient:
             "response_format": "pcm",
             "speed": settings.get("spreeksnelheid", 0.9),
         }
-        with self._request("/audio/speech", body, timeout=30) as resp:
-            return resp.read()
+        began = time.monotonic()
+        try:
+            with self._request("/audio/speech", body, timeout=30) as resp:
+                pcm = resp.read()
+        except AIUnavailable:
+            self._emit("stem", body["model"], began, False, tekens=len(text))
+            raise
+        # De spraak-API stuurt alleen geluid terug; de kosten zijn hier dus onbekend.
+        self._emit("stem", body["model"], began, True, tekens=len(text))
+        return pcm
 
     # --- gesprek -------------------------------------------------------------------------
 
     def chat(self, messages: list[dict], max_tokens: int = 1500, json_mode: bool = False,
-             model: str | None = None, effort: str = "medium") -> str:
+             model: str | None = None, effort: str = "medium", soort: str = "geheugen") -> str:
         body = {"model": model or self.settings()["model"], "messages": messages, "max_tokens": max_tokens,
-                "reasoning": {"effort": effort}}
+                "reasoning": {"effort": effort}, "usage": USAGE}
         if json_mode:
             body["response_format"] = {"type": "json_object"}
-        with self._request("/chat/completions", body, timeout=60) as resp:
-            data = json.load(resp)
+        began = time.monotonic()
+        try:
+            with self._request("/chat/completions", body, timeout=60) as resp:
+                data = json.load(resp)
+        except AIUnavailable:
+            self._emit(soort, body["model"], began, False)
+            raise
+        self._emit(soort, body["model"], began, True, data.get("usage"))
         try:
             return data["choices"][0]["message"].get("content") or ""
         except (KeyError, IndexError) as exc:
             raise AIUnavailable(f"Onverwacht antwoord van OpenRouter: {str(data)[:200]}") from exc
 
-    def chat_stream(self, messages: list[dict], tools: list[dict] | None = None,
-                    on_text: Callable[[str], None] | None = None,
-                    should_stop: Callable[[], bool] | None = None,
-                    max_tokens: int = 1000) -> ChatResult:
-        """Streamt het antwoord; ``on_text`` krijgt elk stukje tekst zodra het binnenkomt."""
+    def _chat_body(self, messages: list[dict], tools: list[dict] | None, max_tokens: int) -> dict:
         settings = self.settings()
         # Nadenken kost tijd vóór het eerste woord; 'low' houdt het gesprek vlot, maar laat het model
         # bij lastige situaties nog steeds even nadenken.
-        body = {"model": settings["model"], "messages": messages, "stream": True,
-                "max_tokens": max_tokens, "reasoning": {"effort": settings.get("denkniveau", "low")}}
+        body = {"model": settings["model"], "messages": messages, "max_tokens": max_tokens,
+                "reasoning": {"effort": settings.get("denkniveau", "low")}, "usage": USAGE}
         if tools:
             body["tools"] = tools
+        return body
+
+    def chat_stream(self, messages: list[dict], tools: list[dict] | None = None,
+                    on_text: Callable[[str], None] | None = None,
+                    should_stop: Callable[[], bool] | None = None,
+                    max_tokens: int = 1000, meta: dict | None = None) -> ChatResult:
+        """Streamt het antwoord; ``on_text`` krijgt elk stukje tekst zodra het binnenkomt.
+
+        ``meta`` mag de aanroeper tijdens het streamen vullen met ``zin`` (seconden tot de eerste
+        uitgesproken zin); dat komt mee in het kostenlog.
+        """
+        body = {**self._chat_body(messages, tools, max_tokens), "stream": True}
         began = time.monotonic()
-        resp = self._request("/chat/completions", body, timeout=30)
+        first: dict = {}
+
+        def text_seen(chunk: str) -> None:
+            first.setdefault("token", time.monotonic() - began)
+            if on_text:
+                on_text(chunk)
+
+        try:
+            resp = self._request("/chat/completions", body, timeout=30)
+        except AIUnavailable:
+            self._emit("gesprek", body["model"], began, False)
+            raise
         log.info("Model %s antwoordt na %.2f s", body["model"], time.monotonic() - began)
         try:
-            return parse_stream(_lines(resp), on_text, should_stop)
+            result = parse_stream(_lines(resp), text_seen, should_stop)
         except (socket.timeout, TimeoutError, ConnectionError, OSError) as exc:
+            self._emit("gesprek", body["model"], began, False)
             raise AIUnavailable(f"Verbinding met OpenRouter onderbroken ({exc}).") from exc
+        except AIUnavailable:
+            self._emit("gesprek", body["model"], began, False)
+            raise
         finally:
             resp.close()
+        self._emit("gesprek", body["model"], began, True, result.usage,
+                   eerste_token_s=first.get("token"), eerste_zin_s=(meta or {}).get("zin"))
+        return result
+
+    def prewarm(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+        """Zet de systeemprompt alvast in de cache van het model, zonder een antwoord te vragen.
+
+        Zelfde model, tools en denkniveau als het echte gesprek (anders raakt het gesprek de cache
+        niet), maar zonder streamen en met ``max_tokens`` 0: alleen de invoer wordt verwerkt en
+        in de cache gezet. Weigert de aanbieder 0, dan voortaan 1 (het kleinste antwoord).
+        """
+        body = self._chat_body(messages, tools, self._prewarm_tokens)
+        began = time.monotonic()
+        try:
+            with self._request("/chat/completions", body, timeout=30) as resp:
+                data = json.load(resp)
+        except AIUnavailable as exc:
+            if self._prewarm_tokens == 0 and "fout 400" in str(exc):
+                log.info("max_tokens 0 geweigerd; opwarmen voortaan met 1 token")
+                self._prewarm_tokens = 1
+                return self.prewarm(messages, tools)
+            self._emit("opwarmen", body["model"], began, False)
+            raise
+        self._emit("opwarmen", body["model"], began, True, data.get("usage"))
+        return data.get("usage") or {}
 
 
 def _lines(resp) -> Iterator[str]:
@@ -216,6 +309,8 @@ def parse_stream(lines, on_text=None, should_stop=None) -> ChatResult:
             continue
         if "error" in event:
             raise AIUnavailable(f"Fout tijdens het antwoord: {event['error']}")
+        if isinstance(event.get("usage"), dict):
+            result.usage = event["usage"]  # komt met het laatste stukje mee
         for choice in event.get("choices", []):
             delta = choice.get("delta") or {}
             text = delta.get("content")

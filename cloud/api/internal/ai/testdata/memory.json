@@ -1,0 +1,3 @@
+{"id":"gen-1764498200-ghi","provider":"Anthropic","model":"anthropic/claude-sonnet-5.5","object":"chat.completion","created":1764498200,
+ "choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"herinneringen\":[{\"tekst\":\"Houdt van koffie met melk.\"}]}"}}],
+ "usage":{"prompt_tokens":2100,"completion_tokens":30,"total_tokens":2130,"cost":0.0068}}

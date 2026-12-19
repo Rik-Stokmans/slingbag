@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import threading
 from datetime import datetime
 from pathlib import Path
 
+log = logging.getLogger(__name__)
 FIELDS = ["tijdstip", "sessie", "gebeurtenis", "toestand", "activiteit", "stap", "detail"]
 
 
@@ -20,6 +22,8 @@ class Logbook:
         self.path = Path(path)
         self._lock = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Luisteraars krijgen elke regel na het schrijven (bijvoorbeeld de outbox van de cloudkoppeling).
+        self.listeners: list = []
 
     def write(self, when: datetime, session: str, event: str, state: str,
               activity: str = "", step: int | str = "", detail: str = "") -> None:
@@ -31,6 +35,11 @@ class Logbook:
                 if new:
                     writer.writerow(FIELDS)
                 writer.writerow(row)
+        for listener in list(self.listeners):
+            try:
+                listener(when, session, event, state, activity, step, detail)
+            except Exception:  # het logboek zelf mag nooit falen door een luisteraar
+                log.exception("Luisteraar van het logboek mislukt")
 
     def read_csv(self) -> str:
         with self._lock:

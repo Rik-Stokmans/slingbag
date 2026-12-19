@@ -1,0 +1,12 @@
+: OPENROUTER PROCESSING
+
+data: {"id":"gen-1764498000-abc","provider":"Anthropic","model":"anthropic/claude-sonnet-5.5","object":"chat.completion.chunk","created":1764498000,"choices":[{"index":0,"delta":{"role":"assistant","content":"Het is "},"finish_reason":null}]}
+
+data: {"id":"gen-1764498000-abc","provider":"Anthropic","model":"anthropic/claude-sonnet-5.5","object":"chat.completion.chunk","created":1764498000,"choices":[{"index":0,"delta":{"content":"maandag."},"finish_reason":null}]}
+
+data: {"id":"gen-1764498000-abc","provider":"Anthropic","model":"anthropic/claude-sonnet-5.5","object":"chat.completion.chunk","created":1764498000,"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"gen-1764498000-abc","provider":"Anthropic","model":"anthropic/claude-sonnet-5.5","object":"chat.completion.chunk","created":1764498000,"choices":[],"usage":{"prompt_tokens":812,"completion_tokens":9,"total_tokens":821,"cost":0.002571}}
+
+data: [DONE]
+

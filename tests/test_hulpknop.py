@@ -104,6 +104,22 @@ def test_conversations_are_removed_after_retention(tmp_path):
     assert len(memory.conversations()) == 1
 
 
+def test_help_request_keeps_only_protocol_categories(tmp_path):
+    memory = MemoryStore(tmp_path, FakeClock())
+    assert memory.add_help_request("Zoekt de borden.", False, True, "praktisch")["categorie"] == "praktisch"
+    assert memory.add_help_request("Iets.", False, True, "onzin")["categorie"] == "begeleider"
+    assert memory.add_help_request("Iets.", False, True)["categorie"] == "begeleider"
+
+
+def test_escalation_tool_has_optional_category_from_the_protocol():
+    from slingbag.cloud.protocol import SUMMARY_CATEGORIES
+    tool = next(t for t in prompts.TOOLS if t["function"]["name"] == "verbind_met_begeleider")
+    params = tool["function"]["parameters"]
+    assert params["properties"]["categorie"]["enum"] == list(SUMMARY_CATEGORIES)
+    assert params["required"] == ["reden", "spoed"]
+    assert "zonder namen" in params["properties"]["reden"]["description"]
+
+
 def test_help_request_and_caretaker_reply(tmp_path):
     memory = MemoryStore(tmp_path, FakeClock())
     item = memory.add_help_request("Weet niet hoe de wasmachine aan moet.", False, True)
@@ -206,11 +222,13 @@ class FakeClient:
         self.replies = list(replies)
         self.key = key
         self.calls = []
+        self.memory_calls = []
+        self.memory_answer = '{"toevoegen": [{"tekst": "Zet graag zelf koffie.", "soort": "voorkeur"}]}'
 
     def available(self):
         return self.key
 
-    def chat_stream(self, messages, tools=None, on_text=None, should_stop=None, max_tokens=0):
+    def chat_stream(self, messages, tools=None, on_text=None, should_stop=None, max_tokens=0, meta=None):
         self.calls.append(messages)
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
@@ -222,8 +240,9 @@ class FakeClient:
             {"id": f"c{i}", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}}
             for i, (n, a) in enumerate(calls)])
 
-    def chat(self, messages, **_):
-        return '{"toevoegen": [{"tekst": "Zet graag zelf koffie.", "soort": "voorkeur"}]}'
+    def chat(self, messages, **kwargs):
+        self.memory_calls.append(kwargs)
+        return self.memory_answer
 
     def transcribe(self, wav):
         return "getranscribeerd"
@@ -233,6 +252,10 @@ class FakeVoice:
     def __init__(self):
         self.said = []
         self.sounds = []
+        self.fillers = []
+        self.prepared = []
+        self.not_cached = set()
+        self.slow = False
         self.audio = FakeAudio()
         self.audio.playing = False
 
@@ -252,8 +275,21 @@ class FakeVoice:
     def play(self, paths, interrupted=None):
         return True
 
-    def utterance(self, interrupted, thinking_after_s=1.8):
+    def cached(self, text):
+        return None if text in self.not_cached else Path(f"zin-{text}.wav")
+
+    def prepare(self, texts):
+        self.prepared.extend(texts)
+
+    def utterance(self, interrupted, thinking_after_s=1.8, filler=None, filler_after_s=1.2):
         voice = self
+        if filler is not None and self.slow:
+            # Het model is traag: het antwoord vraagt om een opvulzin.
+            choice = filler()
+            if choice:
+                voice.fillers.append(choice[1])
+            if filler() is not None:
+                voice.fillers.append("TWEEDE OPVULZIN IN DEZELFDE BEURT")
 
         class U:
             paths = [Path("a.wav")]
@@ -328,6 +364,9 @@ def wait_until(predicate, timeout=5):
 
 
 def test_blue_in_rest_starts_conversation_with_ping_and_greeting(helpenv):
+    config = helpenv.store.get()
+    config["hulpknop"]["geheugen_min_beurten"] = 1  # ook na één beurt het geheugen bijwerken
+    helpenv.store.save(config)
     assistant, client, voice = helpenv.make([("Graag gedaan. Dag Jan!", [("gesprek_beeindigen", {})])])
     helpenv.controller.press("blauw")
     assert helpenv.controller.state == HULPGESPREK
@@ -359,7 +398,24 @@ def test_escalation_stores_request_and_model_hears_honest_result(helpenv):
     assert tool_message["role"] == "tool" and result["bereikbaar"] is True and "noodplan" in result
     assert assistant.notifier.sent == [True]
     request = MemoryStore(helpenv.tmp, FakeClock()).open_requests()[0]
-    assert request["spoed"] and request["reden"] == "Gevallen"
+    assert request["spoed"] and request["reden"] == "Gevallen" and request["categorie"] == "begeleider"
+    assistant.say_text("Dag")
+    assert wait_until(lambda: helpenv.ended)
+
+
+def test_escalation_passes_the_category_of_the_model(helpenv):
+    assistant, client, _ = helpenv.make([
+        ("Ik stuur Anna een bericht.", [("verbind_met_begeleider",
+                                         {"reden": "Zoekt de borden.", "spoed": False, "categorie": "praktisch"})]),
+        ("Anna weet het.", []),
+        ("Dag.", [("gesprek_beeindigen", {})]),
+    ])
+    helpenv.controller.start_help("app")
+    assert wait_until(lambda: assistant.phase == "luisteren")
+    assistant.say_text("Waar staan de borden?")
+    assert wait_until(lambda: len(client.calls) == 2 and assistant.phase == "luisteren")
+    request = MemoryStore(helpenv.tmp, FakeClock()).open_requests()[0]
+    assert request["categorie"] == "praktisch" and request["reden"] == "Zoekt de borden." and not request["spoed"]
     assistant.say_text("Dag")
     assert wait_until(lambda: helpenv.ended)
 
@@ -370,7 +426,9 @@ def test_start_activity_from_conversation_goes_straight_to_step_one(helpenv):
     assert wait_until(lambda: assistant.phase == "luisteren")
     assistant.say_text("Ik wil koffie zetten maar weet niet hoe.")
     assert wait_until(lambda: helpenv.ended == ["koffie"])
-    assert helpenv.controller.state == BEGELEIDING and helpenv.controller.step == 0
+    # on_ended voegt eerst aan ended toe en roept daarna help_ended aan (andere thread): wacht op de overgang.
+    assert wait_until(lambda: helpenv.controller.state == BEGELEIDING)
+    assert helpenv.controller.step == 0
 
 
 def test_without_key_the_caretaker_is_warned_and_told_honestly(helpenv):
