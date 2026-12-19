@@ -232,7 +232,7 @@ jobs:
         run: |
           api=http://127.0.0.1:8180
           token="$(curl -fsS -X POST $api/v1/auth/dev/login -H 'Content-Type: application/json' \
-            -d '{"email":"begeleider@demozorg.example","org_slug":"demo-zorg","password":"'"$DEMO_PASSWORD"'"}' | jq -r .token)"
+            -d '{"email":"begeleider@demozorg.example","org_slug":"demo-zorg","role":"begeleider","password":"'"$DEMO_PASSWORD"'"}' | jq -r .token)"
           auth="Authorization: Bearer $token"
           test "$(curl -fsS -H "$auth" $api/v1/clients | jq '.items | length')" -ge 6
           test "$(curl -fsS -H "$auth" "$api/v1/trends/patterns" | jq '.items | length')" -ge 5

@@ -351,7 +351,13 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
         # De slingbag vertrouwt de sleutel van deze lokale API alleen via het ontwikkelbestand waarmee
         # rooktest.sh hem startte (--cloud-ontwikkelsleutels, chmod 600). Via de lokale app kan dat niet.
         _, ov = pi.call("GET", "/api/cloud")
-        check([k["key_id"] for k in ov["sleutels"]] == [ctx["cloud_key"]["key_id"]], f"vertrouwde sleutels: {ov['sleutels']}")
+        # Naast het ontwikkelbestand vertrouwt de slingbag de productiesleutels uit cloud_keys.json
+        # (bron "release"); alleen de sleutels uit het ontwikkelbestand zijn van deze test.
+        dev_keys = [k["key_id"] for k in ov["sleutels"] if k["bron"] == "ontwikkelbestand"]
+        check(dev_keys == [ctx["cloud_key"]["key_id"]], f"vertrouwde sleutels: {ov['sleutels']}")
+        shipped = json.loads((ROOT / "slingbag" / "cloud_keys.json").read_text(encoding="utf-8"))
+        release_keys = sorted(k["key_id"] for k in ov["sleutels"] if k["bron"] == "release")
+        check(release_keys == sorted(k["key_id"] for k in shipped["keys"]), f"productiesleutels wijken af van cloud_keys.json: {release_keys}")
         check(ov["koppelmodus"] and ov["koppelmodus_reden"] == "eerste_start",
               f"een nieuwe slingbag hoort de eerste 10 minuten in koppelmodus te staan: {ov['koppelmodus']}")
         _, cfg = pi.call("GET", "/api/config")
@@ -367,7 +373,9 @@ def run(api: Http, pi: Http, args, ctx: dict) -> None:
         pi.call("PUT", "/api/config", cfg)
         # Zoals iemand het intypt: kleine letters en een spatie in plaats van het streepje.
         typed = code["code"].lower().replace("-", " ")
-        _, overview = pi.call("POST", "/api/cloud/koppelen", {"code": typed})
+        # Het standaardadres is sinds 0.6.0 de productiecloud uit cloud_keys.json (daar geeft Cloudflare Access
+        # 403); de rooktest koppelt expliciet met de lokale API, die via het ontwikkelbestand vertrouwd is.
+        _, overview = pi.call("POST", "/api/cloud/koppelen", {"code": typed, "api_adres": api.base})
         check(overview["gekoppeld"] and overview["client_id"] == ctx["client"], f"koppelen: {overview}")
         ctx["device"] = overview["apparaat_id"]
         _, dev = api.call("GET", f"/v1/devices/{ctx['device']}", token=ctx["staff"])
