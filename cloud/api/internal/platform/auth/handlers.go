@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/db"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/httpx"
@@ -19,7 +18,7 @@ import (
 //
 //	GET  /v1/auth/me         wie ben ik (medewerker)
 //	POST /v1/auth/dev/login  alleen als dev niet nil is (API_ENV=dev of test)
-func Register(mux *http.ServeMux, pool *pgxpool.Pool, authn Authenticator, dev *DevIssuer) {
+func Register(mux *http.ServeMux, pool db.BeginQuerier, authn Authenticator, dev *DevIssuer) {
 	mux.Handle("GET /v1/auth/me", httpx.Chain(httpx.Handle(me), RequireStaff(authn)))
 	if dev != nil && pool != nil {
 		mux.Handle("POST /v1/auth/dev/login", httpx.Handle(devLogin(pool, dev)))
@@ -55,7 +54,7 @@ var (
 	emailPattern = regexp.MustCompile(`^[^@\s]{1,64}@[^@\s]{1,190}$`)
 )
 
-func devLogin(pool *pgxpool.Pool, dev *DevIssuer) httpx.HandlerFunc {
+func devLogin(pool db.BeginQuerier, dev *DevIssuer) httpx.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		var req DevLoginRequest
 		if err := httpx.DecodeJSON(w, r, &req); err != nil {
@@ -97,7 +96,7 @@ func devLogin(pool *pgxpool.Pool, dev *DevIssuer) httpx.HandlerFunc {
 
 // DevLogin zoekt of maakt (onder RLS) de organisatie, de medewerker en het lidmaatschap
 // voor een ontwikkel-login en geeft de identiteit terug.
-func DevLogin(ctx context.Context, pool *pgxpool.Pool, req DevLoginRequest, requestID string) (Identity, error) {
+func DevLogin(ctx context.Context, pool db.BeginQuerier, req DevLoginRequest, requestID string) (Identity, error) {
 	var orgID *string
 	if err := pool.QueryRow(ctx, `SELECT slingbag_org_id_by_slug($1)::text`, req.OrgSlug).Scan(&orgID); err != nil {
 		return Identity{}, err

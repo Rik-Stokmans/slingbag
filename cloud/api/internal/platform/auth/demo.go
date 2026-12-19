@@ -10,8 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/db"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/httpx"
 )
 
@@ -89,7 +88,7 @@ const demoDenied = "Onbekend account of verkeerd wachtwoord."
 
 // DemoLogin controleert het wachtwoord en zoekt de bestaande medewerker. De rol komt uit de
 // database, niet uit het verzoek. orgSlug mag leeg zijn (dan geldt het eerste lidmaatschap).
-func DemoLogin(ctx context.Context, pool *pgxpool.Pool, dev *DevIssuer, email, orgSlug, password string) (Identity, error) {
+func DemoLogin(ctx context.Context, pool db.BeginQuerier, dev *DevIssuer, email, orgSlug, password string) (Identity, error) {
 	now := dev.Now()
 	if dev.demo.blocked(now) {
 		e := httpx.NewError(http.StatusTooManyRequests, httpx.CodeRateLimited, "Te veel mislukte pogingen. Probeer het over een minuut opnieuw.")
@@ -133,7 +132,7 @@ func DemoLogin(ctx context.Context, pool *pgxpool.Pool, dev *DevIssuer, email, o
 
 // SeedDemo maakt de demo-organisatie en de demomedewerkers (één per rol) als ze nog niet bestaan.
 // Bestaande gegevens blijven staan; opnieuw draaien is veilig.
-func SeedDemo(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger) error {
+func SeedDemo(ctx context.Context, pool db.BeginQuerier, log *slog.Logger) error {
 	for _, u := range DemoUsers {
 		_, err := DevLogin(ctx, pool, DevLoginRequest{
 			Email: u.Email, Name: u.Name, OrgSlug: DemoOrgSlug, OrgName: DemoOrgName, Role: u.Role,

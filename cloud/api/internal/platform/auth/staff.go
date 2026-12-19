@@ -9,8 +9,8 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/platform/db"
 	"github.com/Rik-Stokmans/slingbag/cloud/api/internal/signing"
 )
 
@@ -99,7 +99,7 @@ type InvitationClaimer interface {
 const InviteIssuer = "uitnodiging"
 
 // DBMemberships zoekt lidmaatschappen via de databasefunctie slingbag_find_memberships.
-type DBMemberships struct{ Pool *pgxpool.Pool }
+type DBMemberships struct{ Pool db.Querier }
 
 // ClaimInvitations implementeert InvitationClaimer met slingbag_claim_invitations.
 func (m DBMemberships) ClaimInvitations(ctx context.Context, issuer, subject, email string) (int, error) {
@@ -228,7 +228,7 @@ func chooseMembership(list []Membership, orgHint string) (Membership, error) {
 }
 
 // DBDeviceLookup implementeert DeviceLookup met de databasefunctie slingbag_device_lookup.
-type DBDeviceLookup struct{ Pool *pgxpool.Pool }
+type DBDeviceLookup struct{ Pool db.Querier }
 
 // DeviceStatus implementeert DeviceLookup.
 func (l DBDeviceLookup) DeviceStatus(ctx context.Context, deviceID string) (string, bool, error) {

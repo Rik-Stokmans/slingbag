@@ -84,7 +84,7 @@ func (h *Hub) listen() {
 }
 
 func (h *Hub) listenOnce() error {
-	conn, err := h.db.Acquire(h.ctx)
+	conn, err := h.acquirer.Acquire(h.ctx)
 	if err != nil {
 		return err
 	}
